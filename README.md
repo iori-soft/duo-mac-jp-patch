@@ -35,7 +35,15 @@ Duo Mac は **Mac 側で動く部分（ヘルパー／Web UI 配信）** と **i
 - **ワンタップ複数モニター切り替え**: キーボード1段目・フローティングバーのディスプレイボタンから、Mac に接続された複数ディスプレイをワンタップで順次切り替え可能（設定の Floating buttons で表示オン／オフ可）
 - **ディスプレイ別ズーム記憶**: マルチディスプレイ切替や再接続時も、各ディスプレイごとの拡大倍率と表示位置を保持
 
-### 4. レイアウト・UI・認証の改善
+### 4. iPhone の Face ID で Mac のロック画面を解除（任意・オプトイン）
+- **Passkey（Face ID）によるロック解除**: Mac がロック中のとき、iPhone の「Unlock Mac with Face ID」ボタン（または新規接続時の Face ID 認証）で Mac のロック画面を解除可能
+- **安全設計**: Mac がロック中だけ 1 回限りの乱数チャレンジを発行し、iPhone の Secure Enclave 署名を検証した場合のみ動作（PIN・自動再接続では動作せず、1文字ごとにロック画面表示を確認、3回連続失敗で自動停止）
+- **設定方法**: Mac のメニューバー `Duo Mac › Settings › Devices › Unlock this Mac with Face ID` の「Set Up…」で有効化（オフに戻すときは「Turn Off」）
+
+> この機能は任意です。使う場合、Mac のログインパスワードをその Mac のキーチェーンに保存します。iPhone や外部には送信しません。「Set Up…」で登録しない限り、何も保存されず、動作もしません。
+> ※ 再起動直後やログアウト後のログイン画面では Duo Mac が起動前のため使用できません。Mac 側ヘルパーを再ビルドした場合や Mac のパスワードを変更した場合は「Set Up Again…」が必要です。
+
+### 5. レイアウト・UI・認証の改善
 - **全レイアウト対応 & レイアウト別設定記憶**: Laptop / Keyboard / Trackpad / Screen Only / Remote のすべてで「かな」配列を使え、パッドあり／なし設定をレイアウトごとに記憶（Laptop はデフォルト「KB＋Pad」、Keyboard はデフォルト「KBのみ」）
 - **境界ドラッグで比率調整**: 画面とキーボード／パッドの境界中央バーを上下ドラッグして比率変更（ダブルタップで自動リセット）
 - **`Pad / Keyboard` 割合スライダー**を設定メニューに追加
@@ -46,7 +54,7 @@ Duo Mac は **Mac 側で動く部分（ヘルパー／Web UI 配信）** と **i
 
 ## 適用・ビルド手順
 
-> **ポイント**: 変更点の大半（JIS 配列・英数／かなキー・左親指3ゾーン操作・複数モニター切り替え＆ディスプレイ別ズーム記憶・境界ドラッグ・Face ID リトライ改善など）は **Mac 側の `web/`（Web UI）の差し替えだけで完了します（Xcode での再ビルド不要）**。
+> **ポイント**: キーボード・トラックパッド・複数モニター切り替え・UI の改善は Mac 側の `web/` 差し替えだけで動作します。Face ID による Mac ロック解除も含めてすべて反映する場合は、手順 3 の `./build.sh` を実行して Mac の Duo Mac を再起動してください（iPhone アプリの再ビルドは不要）。
 > iOS 側のビルド（手順 4）は、縦持ち時の下端スワイプ改善（`WebViewController.swift`）も入れたい場合におすすめです。
 
 ### 1. 本家リポジトリをクローンして、まず一度ビルドしてみる（導入済みの場合はスキップ可）
@@ -79,26 +87,25 @@ git apply --check duomac-jp-custom.patch
 git apply duomac-jp-custom.patch
 ```
 
-### 3. Mac 側の Web UI へ反映する（これでほぼ全機能が完了・再ビルド不要）
+### 3. Mac 側へ反映する（これで iPhone アプリ再ビルド不要で完了）
 
-`web/` ファイルを配信先へコピーするだけで、iPhone 側に即時反映されます。
 実行するのは
 
 ```bash
 ./build.sh
 ```
 
-のみです。これによって以下のコマンドを実行したのと同じになります（バックアップは任意）。
+のみです（`--app` は付けないでください。付けると macOS の権限許可がやり直しになります）。完了後、**Mac の Duo Mac を一度終了して開き直し**、iPhone 側の Duo Mac アプリも一度終了して開き直せば完了です。
 
-```bash
-# 既存の web/ をバックアップ（任意）
-cp -a "$HOME/Library/Application Support/Duo Mac/web" "$HOME/Library/Application Support/Duo Mac/web.bak"
-
-# パッチ適用済みの web/ を反映
-rsync -a --delete ./web/ "$HOME/Library/Application Support/Duo Mac/web/"
-```
-
-反映後、iPhone 側の Duo Mac アプリを一度終了して開き直せば完了です。
+> 補足: Face ID ロック解除を使わず Web UI の変更だけを即時反映したい場合は、以下のコマンドでも反映できます（バックアップは任意）。
+>
+> ```bash
+> # 既存の web/ をバックアップ（任意）
+> cp -a "$HOME/Library/Application Support/Duo Mac/web" "$HOME/Library/Application Support/Duo Mac/web.bak"
+>
+> # パッチ適用済みの web/ を反映
+> rsync -a --delete ./web/ "$HOME/Library/Application Support/Duo Mac/web/"
+> ```
 
 ### 4. （おすすめ）iOS アプリ側もビルド・インストールする場合
 

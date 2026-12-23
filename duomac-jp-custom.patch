@@ -1,3 +1,478 @@
+diff --git a/helper/Sources/NanoHelper/AppUI.swift b/helper/Sources/NanoHelper/AppUI.swift
+index b464950..91ee07f 100644
+--- a/helper/Sources/NanoHelper/AppUI.swift
++++ b/helper/Sources/NanoHelper/AppUI.swift
+@@ -41,6 +41,8 @@ final class AppModel: ObservableObject {
+     @Published var nanoInfo = ""
+     /// The browser an iPhone last opened the pairing page in (the Add to Home Screen steps differ).
+     @Published var phoneBrowser: PhoneBrowser?
++    /// Unlocking the Mac's lock screen with Face ID (MacUnlock.swift).
++    @Published var macUnlock = LoginPassword.State.off
+     @Published var micInstalled = false
+     @Published var micActive = false
+     @Published var micNeedsUpdate = false
+diff --git a/helper/Sources/NanoHelper/Auth.swift b/helper/Sources/NanoHelper/Auth.swift
+index c0e0512..7724f27 100644
+--- a/helper/Sources/NanoHelper/Auth.swift
++++ b/helper/Sources/NanoHelper/Auth.swift
+@@ -359,10 +359,10 @@ final class AuthManager {
+         return origin == "https://\(rpId)"
+     }
+ 
+-    private func passkeyLogin(_ m: [String: Any], _ s: Session) {
+-        guard case .known(let id) = s.stage, var d = store.device(id), let pk = d.passkey else { return }
+-        let ch = takeChallenge(s)
+-        guard let ch, (m["id"] as? String) == pk.credentialID,
++    /// The passkey's signature over `challenge`, made with Face ID (or the passcode). Updates its counter in `d`.
++    private func assertionOK(_ m: [String: Any], _ d: inout PairedDevice, _ pk: PairedDevice.Passkey,
++                             challenge ch: [UInt8], from s: Session) -> Bool {
++        guard (m["id"] as? String) == pk.credentialID,
+               let ad = (m["authData"] as? String).flatMap({ Data(base64URL: $0) }),
+               let cd = (m["clientData"] as? String).flatMap({ Data(base64URL: $0) }),
+               let sig = (m["sig"] as? String).flatMap({ Data(base64URL: $0) }),
+@@ -372,18 +372,68 @@ final class AuthManager {
+               let count = WebAuthn.authDataOK(ad, rpId: pk.rpId),
+               WebAuthn.verify(key, authData: ad, clientData: cd, signature: sig) else {
+             log.add("Passkey check failed for \(d.name) from \(s.peer.description)")
+-            s.send(["t": "auth-fail", "reason": "passkey"])
+-            return challenge(s, d)
++            return false
+         }
+         // A counter going backwards would mean a copied key (iCloud Keychain passkeys always say 0).
+         if count != 0 || pk.signCount != 0 {
+             guard count > pk.signCount else {
+                 log.add("Refused \(d.name): its passkey counter went backwards")
+-                s.send(["t": "auth-fail", "reason": "passkey"])
+-                return challenge(s, d)
++                return false
+             }
+             d.passkey?.signCount = count
+         }
++        return true
++    }
++
++    // MARK: The Mac's lock screen (MacUnlock.swift)
++
++    /// Tells the phone whether the Mac's lock screen is up and, if Face ID can open it, what to sign.
++    /// Called every second; sends only what's new, and a fresh challenge every 2 minutes.
++    func reportMacLock(_ s: Session) {
++        guard case .authed(let id) = s.stage, let d = store.device(id) else { return }
++        let locked = MacUnlock.atOwnLockScreen()
++        guard locked, LoginPassword.state == .ready, let pk = d.passkey, pk.rpId == s.peer.rpId else {
++            s.macChallenges = []
++            let now = locked ? "locked" : "open"
++            if s.macLockSent != now {
++                s.macLockSent = now
++                s.send(["t": "mac-lock", "locked": locked])
++            }
++            return
++        }
++        if s.macLockSent == "ready", let last = s.macChallenges.last, Date().timeIntervalSince(last.at) < 120 { return }
++        let ch = Crypto.randomBytes(32)
++        s.macChallenges = Array(s.macChallenges.suffix(1)) + [(bytes: ch, at: Date())]
++        s.macLockSent = "ready"
++        s.send(["t": "mac-lock", "locked": true, "challenge": Data(ch).base64URL, "rpId": pk.rpId, "cred": pk.credentialID])
++    }
++
++    /// "Unlock Mac" on the phone, signed with Face ID. Each challenge works once.
++    func macUnlock(_ m: [String: Any], _ s: Session) {
++        guard case .authed(let id) = s.stage, var d = store.device(id), let pk = d.passkey else { return }
++        let open = s.macChallenges.filter { Date().timeIntervalSince($0.at) < AuthManager.challengeLife }
++        s.macChallenges = []
++        s.macLockSent = nil // the next report brings a new challenge
++        let cd = (m["clientData"] as? String).flatMap { Data(base64URL: $0) } ?? Data()
++        let signed = open.first { c in
++            WebAuthn.clientDataOK(cd, type: "webauthn.get", challenge: c.bytes, origin: { self.originOK($0, rpId: pk.rpId) })
++        }
++        guard let signed, assertionOK(m, &d, pk, challenge: signed.bytes, from: s) else {
++            s.send(["t": "mac-unlock", "result": "passkey"])
++            return
++        }
++        store.upsert(d)
++        core.openMac(for: s, automatic: false)
++    }
++
++    private func passkeyLogin(_ m: [String: Any], _ s: Session) {
++        guard case .known(let id) = s.stage, var d = store.device(id), let pk = d.passkey else { return }
++        let ch = takeChallenge(s)
++        guard let ch, assertionOK(m, &d, pk, challenge: ch, from: s) else {
++            s.send(["t": "auth-fail", "reason": "passkey"])
++            return challenge(s, d)
++        }
++        s.openMacAt = Date()
+         grant(s, d, via: "passkey")
+     }
+ 
+diff --git a/helper/Sources/NanoHelper/InputInjector.swift b/helper/Sources/NanoHelper/InputInjector.swift
+index 422c091..35b683a 100644
+--- a/helper/Sources/NanoHelper/InputInjector.swift
++++ b/helper/Sources/NanoHelper/InputInjector.swift
+@@ -442,6 +442,41 @@ final class InputInjector {
+         }
+     }
+ 
++    /// Types the login password at the lock screen, then return (MacUnlock). Holds the lock throughout, so
++    /// nothing from the phone lands in between; `ok` is asked before every key, so it stops at once if
++    /// the lock screen goes away. Nothing of it is recorded or logged. False: stopped halfway.
++    func typeAtLockScreen(_ secret: String, while ok: () -> Bool) -> Bool {
++        guard !dryRun else { return false }
++        releaseAll() // a modifier still held would change the password
++        lock.lock(); defer { lock.unlock() }
++        func tap(_ code: UInt16, _ flags: CGEventFlags = []) {
++            keyLocked(code, down: true, flags: flags, isRepeat: false)
++            keyLocked(code, down: false, flags: flags, isRepeat: false)
++        }
++        guard ok() else { return false }
++        tap(0x33)                       // delete: brings up the password field if only the clock shows
++        usleep(500_000)
++        guard ok() else { return false }
++        tap(0x00, .maskCommand)         // whatever was typed there already goes
++        tap(0x33)
++        usleep(100_000)
++        for ch in secret {
++            guard ok() else { return false }
++            var units = Array(String(ch).utf16)
++            guard let d = CGEvent(keyboardEventSource: source, virtualKey: 0x31, keyDown: true),
++                  let u = CGEvent(keyboardEventSource: source, virtualKey: 0x31, keyDown: false) else { return false }
++            for e in [d, u] {
++                e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
++                e.flags = []
++                e.post(tap: .cghidEventTap)
++            }
++            usleep(12_000)
++        }
++        guard ok() else { return false }
++        tap(0x24)
++        return true
++    }
++
+     /// Media / brightness keys (NX_KEYTYPE_* codes), the same events the real top row sends.
+     func aux(_ key: Int32, down: Bool) {
+         lock.lock()
+diff --git a/helper/Sources/NanoHelper/MacUI.swift b/helper/Sources/NanoHelper/MacUI.swift
+index b0471c4..6819514 100644
+--- a/helper/Sources/NanoHelper/MacUI.swift
++++ b/helper/Sources/NanoHelper/MacUI.swift
+@@ -702,6 +702,18 @@ struct DevicesPage: View {
+                     Label(model.localMode ? "Local network" : "Private to your Tailscale network",
+                           systemImage: "lock.fill").foregroundStyle(.secondary)
+                 }
++                LabeledContent {
++                    switch model.macUnlock {
++                    case .off: Button("Set Up…", action: actions.setUpMacUnlock)
++                    case .ready: Button("Turn Off", action: actions.turnOffMacUnlock)
++                    case .stale: Button("Set Up Again…", action: actions.setUpMacUnlock)
++                    }
++                } label: {
++                    Text("Unlock this Mac with Face ID (\(MacUnlock.version))")
++                    Text(model.macUnlock == .stale
++                         ? "The saved password can't be used any more: Duo Mac was rebuilt, or the Mac's password changed."
++                         : "Face ID on a paired iPhone also opens this Mac's lock screen.")
++                }
+                 LabeledContent("Log") { Button("Connection Log…", action: actions.openLog) }
+             }
+         }
+diff --git a/helper/Sources/NanoHelper/MacUnlock.swift b/helper/Sources/NanoHelper/MacUnlock.swift
+new file mode 100644
+index 0000000..7df5275
+--- /dev/null
++++ b/helper/Sources/NanoHelper/MacUnlock.swift
+@@ -0,0 +1,199 @@
++import AppKit
++import CoreGraphics
++import OpenDirectory
++import Security
++
++// Unlocking the Mac's lock screen with Face ID on a paired iPhone.
++//
++// macOS has no way for another program to open its lock screen, so the Mac types its own login
++// password there. The iPhone never has the password, and it never crosses the network: it's kept in
++// this Mac's login keychain, readable by this helper only. What the iPhone sends is a signature from
++// its Secure Enclave (each needs Face ID or the iPhone's passcode) over a challenge the Mac just made;
++// AuthManager checks it. A PIN or a reconnect ticket isn't enough.
++
++/// The Mac's login password in the login keychain.
++enum LoginPassword {
++    enum State {
++        case off     // not set up
++        case ready
++        case stale   // there, but unusable: the helper was rebuilt (the keychain ties it to this exact
++                     // build), or the Mac's password was changed since
++    }
++
++    private static let service = "com.riccardoconti.duomac.login-password"
++    private static let lock = NSLock()
++    private static var _state = State.off
++    static var state: State {
++        get { lock.lock(); defer { lock.unlock() }; return _state }
++        set { lock.lock(); _state = newValue; lock.unlock() }
++    }
++
++    private static var query: [String: Any] {
++        [kSecClass as String: kSecClassGenericPassword,
++         kSecAttrService as String: service,
++         kSecAttrAccount as String: NSUserName()]
++    }
++
++    /// At launch.
++    static func refresh() {
++        let (status, _) = read()
++        state = status == errSecSuccess ? .ready : status == errSecItemNotFound ? .off : .stale
++        if state == .stale { Log.warn("Unlock with Face ID: the saved password can't be read (\(status)); set it up again in Settings › Devices") }
++    }
++
++    /// Never shows a keychain dialog: nobody could answer it at the lock screen.
++    static func read() -> (OSStatus, String?) {
++        SecKeychainSetUserInteractionAllowed(false)
++        defer { SecKeychainSetUserInteractionAllowed(true) }
++        var q = query
++        q[kSecReturnData as String] = true
++        q[kSecMatchLimit as String] = kSecMatchLimitOne
++        var item: CFTypeRef?
++        let status = SecItemCopyMatching(q as CFDictionary, &item)
++        guard status == errSecSuccess else { return (status, nil) }
++        guard let d = item as? Data, let s = String(data: d, encoding: .utf8), !s.isEmpty else { return (errSecDecode, nil) }
++        return (status, s)
++    }
++
++    static func save(_ password: String) -> OSStatus {
++        remove()
++        var q = query
++        q[kSecAttrLabel as String] = "Duo Mac: login password"
++        q[kSecValueData as String] = Data(password.utf8)
++        let status = SecItemAdd(q as CFDictionary, nil)
++        if status == errSecSuccess { state = .ready }
++        return status
++    }
++
++    static func remove() {
++        let status = SecItemDelete(query as CFDictionary)
++        if status != errSecSuccess && status != errSecItemNotFound {
++            // Saved by an earlier build of the helper: macOS's own tool may still remove it.
++            let p = Process()
++            p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
++            p.arguments = ["delete-generic-password", "-s", service, "-a", NSUserName()]
++            p.standardOutput = FileHandle.nullDevice
++            p.standardError = FileHandle.nullDevice
++            if (try? p.run()) != nil { p.waitUntilExit() }
++        }
++        // Say it's off only if it's really gone.
++        state = SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound ? .off : .stale
++    }
++
++    /// Is it this account's password? Asked of macOS, on this Mac.
++    static func isRight(_ password: String) -> Bool {
++        guard let node = try? ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication)),
++              let user = try? node.record(withRecordType: kODRecordTypeUsers, name: NSUserName(), attributes: nil) else { return false }
++        return (try? user.verifyPassword(password)) != nil
++    }
++}
++
++enum MacUnlock {
++    /// Of this patch, as the running helper has it: shown in the phone's Settings (web/js/sheet.js has
++    /// the web part's) and on the Mac in Settings › Devices.
++    static let version = "v0.1"
++
++    enum Result: String {
++        case unlocked
++        case notLocked = "not-locked"
++        case off                       // not set up, or it has to be set up again
++        case wrongPassword = "password-changed"
++        case noAccess = "input-permission"
++        case failed                    // typed, but the lock screen stayed
++        case paused                    // failed too often: not again until it's set up anew
++    }
++
++    /// Failed attempts in a row. macOS locks an account out after too many wrong passwords, so this
++    /// never retries by itself and stops after three. Display queue, and main when set up again.
++    private static let lock = NSLock()
++    private static var _failures = 0
++    static var failures: Int {
++        get { lock.lock(); defer { lock.unlock() }; return _failures }
++        set { lock.lock(); _failures = newValue; lock.unlock() }
++    }
++
++    /// The lock screen of this very account is up. Stricter than NanoCore.screenIsLocked, which also
++    /// says yes when it can't tell or when another account is in front: the password must never be
++    /// typed anywhere but at this lock screen.
++    static func atOwnLockScreen() -> Bool {
++        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
++        return (d["CGSSessionScreenIsLocked"] as? Bool) == true && (d["kCGSSessionOnConsoleKey"] as? Bool) == true
++    }
++
++    /// Display queue (takes up to a few seconds).
++    static func run(_ injector: InputInjector) -> Result {
++        guard atOwnLockScreen() else { return .notLocked }
++        guard !injector.dryRun, AXIsProcessTrusted() else { return .noAccess }
++        guard failures < 3 else { return .paused }
++        guard LoginPassword.state != .off else { return .off }
++        let (status, saved) = LoginPassword.read()
++        guard let password = saved else {
++            Log.warn("Unlock with Face ID: can't read the saved password (\(status))")
++            LoginPassword.state = .stale
++            return .off
++        }
++        // Changed since? Then nothing is typed.
++        guard LoginPassword.isRight(password) else {
++            LoginPassword.state = .stale
++            return .wrongPassword
++        }
++        if !NanoCore.lidClosed(), NanoCore.wakeDisplays() { NanoCore.lastWake = Date() }
++        // Within the "require password" delay, waking alone opens the Mac.
++        guard atOwnLockScreen() else { failures = 0; return .unlocked }
++        guard injector.typeAtLockScreen(password, while: atOwnLockScreen) else {
++            return atOwnLockScreen() ? .failed : .notLocked
++        }
++        let deadline = Date().addingTimeInterval(5)
++        while Date() < deadline {
++            if !atOwnLockScreen() { failures = 0; return .unlocked }
++            usleep(100_000)
++        }
++        failures += 1
++        return .failed
++    }
++}
++
++extension StatusActions {
++    /// Settings › Devices: asks for the Mac's password, checks it and keeps it in the keychain.
++    func setUpMacUnlock() {
++        let a = NSAlert()
++        a.messageText = "Unlock this Mac with Face ID"
++        a.informativeText = "Enter the password you log in to this Mac with. It stays in this Mac's keychain and is never sent to the iPhone. "
++            + "After Face ID on a paired iPhone, Duo Mac types it at the lock screen.\n\n"
++            + "Anyone who can use Face ID or the passcode on a paired iPhone can then unlock this Mac, from anywhere it's reachable."
++        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
++        field.placeholderString = "Mac login password"
++        a.accessoryView = field
++        a.window.initialFirstResponder = field
++        a.addButton(withTitle: "Turn On")
++        a.addButton(withTitle: "Cancel")
++        guard a.runModal() == .alertFirstButtonReturn else { return }
++        let password = field.stringValue
++        field.stringValue = ""
++        var problem: String?
++        if password.isEmpty || !LoginPassword.isRight(password) {
++            problem = "That isn't the login password of “\(NSUserName())”. Nothing was saved."
++        } else {
++            let status = LoginPassword.save(password)
++            if status != errSecSuccess {
++                problem = "The keychain didn't accept it (\(status)). If Keychain Access lists “Duo Mac: login password”, delete it there and try again."
++            } else {
++                MacUnlock.failures = 0
++                core.auth.log.add("Unlocking this Mac with Face ID turned on")
++            }
++        }
++        core.model.macUnlock = LoginPassword.state
++        if let problem {
++            let b = NSAlert()
++            b.messageText = "Couldn't turn it on"
++            b.informativeText = problem
++            b.runModal()
++        }
++    }
++
++    func turnOffMacUnlock() {
++        LoginPassword.remove()
++        core.model.macUnlock = LoginPassword.state
++        core.auth.log.add("Unlocking this Mac with Face ID turned off")
++    }
++}
+diff --git a/helper/Sources/NanoHelper/NanoCore.swift b/helper/Sources/NanoHelper/NanoCore.swift
+index edf3b69..68152bd 100644
+--- a/helper/Sources/NanoHelper/NanoCore.swift
++++ b/helper/Sources/NanoHelper/NanoCore.swift
+@@ -133,6 +133,8 @@ final class NanoCore {
+         }
+         sameNetwork.start()
+         microphone.guardDefaultInput()
++        if !options.testPattern { LoginPassword.refresh() }
++        DispatchQueue.main.async { self.model.macUnlock = LoginPassword.state }
+         Log.info("Serving the web app from \(webRoot.path)")
+         if injector.dryRun { Log.info("Dry run: input is logged, not sent to macOS") }
+         if options.lan { Log.warn("--lan: answering the local network over plain http (testing only)") }
+@@ -565,6 +567,28 @@ final class NanoCore {
+     }
+ 
+     private let displayQueue = DispatchQueue(label: "nano.display", qos: .userInitiated)
++    private var openingMac = false  // net queue
++
++    /// Opens the Mac's lock screen after Face ID on the phone (MacUnlock). On the display queue, so the
++    /// displays aren't rearranged meanwhile. `automatic`: with the unlock when connecting, so it does
++    /// nothing unless it's set up, and not after a failure. net queue
++    func openMac(for s: Session, automatic: Bool) {
++        guard session === s, s.isAuthed, !openingMac else { return }
++        if automatic && (LoginPassword.state != .ready || MacUnlock.failures > 0 || !MacUnlock.atOwnLockScreen()) { return }
++        openingMac = true
++        displayQueue.async { [weak self, weak s] in
++            guard let self else { return }
++            let result = MacUnlock.run(self.injector)
++            self.server.queue.async {
++                self.openingMac = false
++                if result != .notLocked { self.auth.log.add("Unlocking this Mac with Face ID from \(s?.clientName ?? "an iPhone"): \(result.rawValue)") }
++                s?.macLockSent = nil
++                s?.send(["t": "mac-unlock", "result": result.rawValue])
++            }
++            DispatchQueue.main.async { self.model.macUnlock = LoginPassword.state }
++        }
++    }
++
+     private let requestLock = NSLock()
+     private var latestRequest = 0   // requestLock
+ 
+@@ -708,6 +732,11 @@ final class NanoCore {
+             return
+         }
+         s.nanoWaitingForUnlock = r.waitForUnlock
++        // The screens are awake now: Face ID a moment ago opens the Mac's lock screen too.
++        if let at = s.openMacAt {
++            s.openMacAt = nil
++            if Date().timeIntervalSince(at) < 60 { openMac(for: s, automatic: true) }
++        }
+         if r.nanoFailed {
+             s.send(["t": "notice", "level": "info", "code": "nano-unavailable",
+                     "msg": "The Duo display couldn't be created on this Mac; showing the Mac's screen instead."])
+@@ -1200,6 +1229,7 @@ final class NanoCore {
+             "files": ["picture": "/mac-picture.png?k=\(fileKey)", "profile": "/duo-mac-local.mobileconfig?k=\(fileKey)"],
+             "route": s.peer.local ? "local" : s.peer.viaTailscale ? "tailscale" : "direct",
+             "app": frontApp,
++            "faceIdUnlock": MacUnlock.version,
+             // What each Desktop size would be at this shape (Settings shows it under each choice).
+             "nanoSizes": Dictionary(uniqueKeysWithValues: ["large", "default", "more"].map { k in
+                 let p = nanoPoints(for: s, size: k); return (k, [p.w, p.h])
+@@ -1325,6 +1355,7 @@ final class NanoCore {
+                 self.detach(s)
+                 return
+             }
++            if !self.openingMac { self.auth.reportMacLock(s) }
+             if s.nanoWaitingForUnlock && NanoCore.unlockedForSure() {
+                 Log.info("Mac unlocked: switching to the Duo display")
+                 self.startStreaming(for: s)
+diff --git a/helper/Sources/NanoHelper/Session.swift b/helper/Sources/NanoHelper/Session.swift
+index 20dc918..2e5668d 100644
+--- a/helper/Sources/NanoHelper/Session.swift
++++ b/helper/Sources/NanoHelper/Session.swift
+@@ -67,6 +67,13 @@ final class Session {
+     var clientName: String
+     var stage: Stage = .anonymous
+     var challenge: (bytes: [UInt8], at: Date)?
++    /// Unlocked with the passkey just now: once streaming starts, the Mac's lock screen opens too (MacUnlock).
++    var openMacAt: Date?
++    /// While the Mac is locked: what Face ID may sign to open it. The newest, and the one before (a renewal
++    /// may come while Face ID is showing).
++    var macChallenges: [(bytes: [UInt8], at: Date)] = []
++    /// What the phone was last told about the lock screen.
++    var macLockSent: String?
+     let createdAt = Date()
+     private(set) var lastInputAt = Date()
+     private var logsBeforeAuth = 0
+@@ -348,6 +355,7 @@ final class Session {
+             // p: "e" the fingers lifted, "me" the glide stopped; m: 1 a glide (momentum) step.
+             if let p = m["p"] as? String { inj.scrollEnded(momentum: p == "me") }
+             else { inj.scroll(dx: num(m["x"]), dy: num(m["y"]), momentum: int(m["m"]) == 1) }
++        case "mac-unlock": core.auth.macUnlock(m, self)
+         case "k": inj.key(UInt16(clamping: int(m["c"])), down: int(m["d"]) == 1, flags: Session.flags(int(m["mod"])), isRepeat: int(m["r"]) == 1)
+         case "txt": if let s = m["s"] as? String, !s.isEmpty { inj.type(s) }
+         case "aux": inj.aux(Int32(clamping: int(m["k"])), down: int(m["d"]) == 1)
 diff --git a/ios/DuoMac/Bridge.swift b/ios/DuoMac/Bridge.swift
 index 80b0dac..f7ae2b3 100644
 --- a/ios/DuoMac/Bridge.swift
@@ -71,10 +546,29 @@ index e630743..d72a7e8 100755
  }
  # Right after the old profiles are removed, Xcode can still reach for one of them ("Build input file
 diff --git a/web/app.css b/web/app.css
-index 8b34e3a..354e3b0 100644
+index 8b34e3a..0df89c7 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -455,6 +455,9 @@ html.native-video #screen { visibility: hidden; }
+@@ -407,7 +407,7 @@ html.native-video #screen { visibility: hidden; }
+   padding: 4px;
+ }
+ #layout-btn svg { width: 100%; height: 100%; }
+-#type-btn {
++#type-btn, #mac-unlock {
+   position: absolute;
+   left: 50%;
+   bottom: max(var(--sab), 14px);
+@@ -421,7 +421,8 @@ html.native-video #screen { visibility: hidden; }
+   box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+   z-index: 7;
+ }
+-#type-btn[hidden] { display: none; }
++#type-btn[hidden], #mac-unlock[hidden] { display: none; }
++#mac-unlock { bottom: max(var(--sab), 62px); color: #fff; white-space: nowrap; }
+ 
+ /* Trackpad layout: no keyboard, the trackpad fills the bottom half. */
+ #app.pad-only #keyboard, #app.pad-only #keypop { display: none; }
+@@ -455,6 +456,9 @@ html.native-video #screen { visibility: hidden; }
  }
  #tools svg { width: 100%; height: 100%; }
  #tools button[hidden] { display: none; }
@@ -84,7 +578,7 @@ index 8b34e3a..354e3b0 100644
  /* Pressed: a quick squeeze and flash, so you see the tap landed. */
  @keyframes tool-pop {
    0% { transform: scale(1); }
-@@ -526,6 +529,22 @@ html.native-video #screen { visibility: hidden; }
+@@ -526,6 +530,22 @@ html.native-video #screen { visibility: hidden; }
  #app.screen-only #tools.col { right: 6px; } /* the very edge */
  #tools.col #tool-keys { flex-direction: column; }
  
@@ -107,7 +601,7 @@ index 8b34e3a..354e3b0 100644
  /* Beside the trackpad: copy, paste, undo / dictate, return. */
  .padside {
    position: absolute;
-@@ -645,6 +664,34 @@ html.native-video #screen { visibility: hidden; }
+@@ -645,6 +665,34 @@ html.native-video #screen { visibility: hidden; }
    pointer-events: none;
  }
  
@@ -142,7 +636,7 @@ index 8b34e3a..354e3b0 100644
  .speaker {
    position: absolute;
    display: none;
-@@ -690,6 +737,7 @@ html.native-video #screen { visibility: hidden; }
+@@ -690,6 +738,7 @@ html.native-video #screen { visibility: hidden; }
  #app.haptics .hap { display: block; }
  .key .lab { display: contents; }
  
@@ -150,7 +644,7 @@ index 8b34e3a..354e3b0 100644
  .key {
    position: relative;
    flex: var(--w, 1) 1 0;
-@@ -748,9 +796,14 @@ html.native-video #screen { visibility: hidden; }
+@@ -748,9 +797,14 @@ html.native-video #screen { visibility: hidden; }
  .fnrow.apps .key.fn, .fnrow:not(.apps) .key.appk, .key.appk.off { display: none; }
  .key.appk { font-size: max(7px, calc(var(--u) * .22)); letter-spacing: .01em; }
  .key.appk .al { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4%; display: grid; place-items: center; }
@@ -167,7 +661,7 @@ index 8b34e3a..354e3b0 100644
  .key.power.attn svg { color: #fff; animation: pulse 1.6s ease-in-out infinite; }
  
  .key.caps .led {
-@@ -770,6 +823,10 @@ html.native-video #screen { visibility: hidden; }
+@@ -770,6 +824,10 @@ html.native-video #screen { visibility: hidden; }
  /* ISO return: an upside-down L made of two pieces that overlap the row gap */
  .key.iso-top, .key.iso-bot { background: var(--key-bot); }
  .key.iso-top { border-bottom-right-radius: 0; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07); }
@@ -178,7 +672,7 @@ index 8b34e3a..354e3b0 100644
  .key.iso-bot {
    border-top-left-radius: 0;
    border-top-right-radius: 0;
-@@ -777,6 +834,11 @@ html.native-video #screen { visibility: hidden; }
+@@ -777,6 +835,11 @@ html.native-video #screen { visibility: hidden; }
    height: calc(100% + var(--u) * .14);
    box-shadow: 0 1px 1.5px rgba(0, 0, 0, .55);
  }
@@ -190,7 +684,7 @@ index 8b34e3a..354e3b0 100644
  
  .arrows {
    flex: var(--w, 3) 1 0;
-@@ -795,6 +857,7 @@ html.native-video #screen { visibility: hidden; }
+@@ -795,6 +858,7 @@ html.native-video #screen { visibility: hidden; }
  }
  .arrows .mid .key { height: auto; flex: 1 1 0; }
  .arrows > .key { flex: 1 1 0; height: 48%; }
@@ -198,7 +692,7 @@ index 8b34e3a..354e3b0 100644
  .key.arrow { font-size: calc(var(--u) * .24); }
  
  #padzone {
-@@ -812,6 +875,24 @@ html.native-video #screen { visibility: hidden; }
+@@ -812,6 +876,24 @@ html.native-video #screen { visibility: hidden; }
  }
  #trackpad.touching { box-shadow: inset 0 0 0 1px var(--pad-edge), inset 0 0 18px rgba(255, 255, 255, .08); }
  #trackpad.dragging { box-shadow: inset 0 0 0 2px rgba(90, 170, 255, .7), inset 0 0 18px rgba(90, 170, 255, .15); }
@@ -224,7 +718,7 @@ index 8b34e3a..354e3b0 100644
  #screen-area.dragging::after {
    content: "";
 diff --git a/web/index.html b/web/index.html
-index eb2b210..f27a36c 100644
+index eb2b210..096f521 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -14,18 +14,18 @@
@@ -243,14 +737,14 @@ index eb2b210..f27a36c 100644
 -<link rel="modulepreload" href="js/appkeys.js">
 -<link rel="modulepreload" href="js/pairview.js">
 -<link rel="modulepreload" href="js/cursor.js">
-+<link rel="stylesheet" href="app.css?portrait=50">
-+<link rel="modulepreload" href="js/main.js?portrait=52">
++<link rel="stylesheet" href="app.css?portrait=51">
++<link rel="modulepreload" href="js/main.js?portrait=54">
 +<link rel="modulepreload" href="js/settings.js?portrait=4">
 +<link rel="modulepreload" href="js/net.js?portrait=4">
 +<link rel="modulepreload" href="js/screen.js?portrait=39">
 +<link rel="modulepreload" href="js/keyboard.js?portrait=42">
 +<link rel="modulepreload" href="js/trackpad.js?portrait=50">
-+<link rel="modulepreload" href="js/sheet.js?portrait=52">
++<link rel="modulepreload" href="js/sheet.js?portrait=53">
 +<link rel="modulepreload" href="js/auth.js?portrait=4">
 +<link rel="modulepreload" href="js/appkeys.js?portrait=4">
 +<link rel="modulepreload" href="js/pairview.js?portrait=4">
@@ -258,7 +752,15 @@ index eb2b210..f27a36c 100644
  </head>
  <body>
  <div id="app" class="theme-spaceblack">
-@@ -92,10 +92,14 @@
+@@ -63,6 +63,7 @@
+         <div id="pairview"></div>
+       </div>
+       <button id="type-btn" type="button" hidden>⌨︎ Type</button>
++      <button id="mac-unlock" type="button" hidden>Unlock Mac with Face ID</button>
+       <button id="layout-btn" type="button" hidden aria-label="Show keyboard" style="display:none">
+         <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 10h1M9 10h1M12 10h1M15 10h1M18 10h1M7 14h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+       </button>
+@@ -92,10 +93,14 @@
      <div id="keypop"></div>
    </section>
  
@@ -273,12 +775,12 @@ index eb2b210..f27a36c 100644
      <button id="tool-set" type="button" aria-label="Settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" d="M12.95 6.79L14.62 7L14.62 9L12.95 9.21L12.36 10.65L13.39 11.98L11.98 13.39L10.65 12.36L9.21 12.95L9 14.62L7 14.62L6.79 12.95L5.35 12.36L4.02 13.39L2.61 11.98L3.64 10.65L3.05 9.21L1.38 9L1.38 7L3.05 6.79L3.64 5.35L2.61 4.02L4.02 2.61L5.35 3.64L6.79 3.05L7 1.38L9 1.38L9.21 3.05L10.65 3.64L11.98 2.61L13.39 4.02L12.36 5.35Z"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
    </div>
    <div id="dictation" hidden></div>
-@@ -108,6 +112,6 @@
+@@ -108,6 +113,6 @@
    </div>
    <input id="ios-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="Type on the Mac">
  </div>
 -<script type="module" src="js/main.js"></script>
-+<script type="module" src="js/main.js?portrait=52"></script>
++<script type="module" src="js/main.js?portrait=54"></script>
  </body>
  </html>
 diff --git a/web/js/auth.js b/web/js/auth.js
@@ -598,7 +1100,7 @@ index 677013c..efde5b9 100644
        default:
          if (k.down) {
 diff --git a/web/js/main.js b/web/js/main.js
-index 82341af..8255ffe 100644
+index 82341af..57dd53a 100644
 --- a/web/js/main.js
 +++ b/web/js/main.js
 @@ -1,21 +1,21 @@
@@ -626,7 +1128,7 @@ index 82341af..8255ffe 100644
 +import { Screen, LidTouch } from './screen.js?portrait=39';
 +import { Keyboard, MOD } from './keyboard.js?portrait=42';
 +import { Trackpad } from './trackpad.js?portrait=50';
-+import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=52';
++import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=53';
 +import { sound } from './sound.js?portrait=4';
 +import { haptic, tapHaptic, addHapticSwitch } from './haptics.js?portrait=4';
 +import { native } from './native.js?portrait=4';
@@ -834,6 +1336,15 @@ index 82341af..8255ffe 100644
    lock: () => {
      sheet.close();
      keyboard.releaseAll();
+@@ -545,7 +668,7 @@ const sheet = new Sheet($('#sheet'), {
+ 
+ function sheetInfo() {
+   return {
+-    mac: cfg?.mac, display: cfg?.display, test: cfg?.test,
++    mac: cfg?.mac, display: cfg?.display, test: cfg?.test, faceIdUnlock: cfg?.faceIdUnlock,
+     displays: cfg?.displays, displayIndex: cfg?.displayIndex, nanoActive: !!cfg?.nano,
+     layout: cfg?.keyboard?.layout, connected: link.open, rtt: link.rtt, device, micInstalled: cfg?.mic?.installed, micUpdate: cfg?.mic?.update, micOn: mic.running,
+     route: link.open ? link.route : '', localReady: !!link.local, localTrusted, tailnet, whisper: whisperStatus,
 @@ -622,7 +745,9 @@ function view() {
  /** Keyboard layout, automatic: the screen gets everything but what an edge-to-edge keyboard needs. */
  function keyboardSplit() {
@@ -1062,7 +1573,51 @@ index 82341af..8255ffe 100644
        showUnlock(e?.name === 'NotAllowedError' ? '' : `The passkey didn’t work (${e?.name || 'error'}).`);
      });
  }
-@@ -1451,6 +1633,11 @@ function onAuthed(m) {
+@@ -1390,6 +1572,43 @@ function authFailed(m) {
+   }
+ }
+ 
++// ───── The Mac's lock screen, opened with Face ID (helper/…/MacUnlock.swift) ─────
++let macLock = null; // from the Mac while it's locked: { challenge, rpId, cred }, or null
++let macUnlocking = false;
++const macUnlockBtn = $('#mac-unlock');
++function setMacLock(m) {
++  macLock = m && m.locked && m.challenge && canPasskey ? m : null;
++  macUnlockBtn.hidden = !macLock || macUnlocking;
++}
++macUnlockBtn.addEventListener('click', () => {
++  if (!macLock || macUnlocking) return;
++  const p = getAssertion(macLock); // straight from the tap, or Safari won't show the passkey
++  macUnlocking = true;
++  macUnlockBtn.hidden = true;
++  const again = () => { macUnlocking = false; macUnlockBtn.hidden = !macLock; };
++  p.then((r) => {
++    link.send({ t: 'mac-unlock', ...r });
++    setTimeout(() => { if (macUnlocking) again(); }, 15000); // no answer: the link dropped
++  }).catch((e) => {
++    again();
++    if (e?.name !== 'NotAllowedError') showBanner(`Face ID didn’t work (${e?.name || 'error'}).`, 'error', 4000);
++  });
++});
++function macUnlockResult(result) {
++  macUnlocking = false;
++  setMacLock(null); // if it's still locked, the Mac sends a new challenge within a second
++  const text = {
++    unlocked: 'Mac unlocked',
++    passkey: 'Face ID didn’t match. Try again.',
++    off: 'Set it up again on the Mac: Duo Mac › Settings › Devices › Unlock this Mac with Face ID.',
++    'password-changed': 'The Mac’s password was changed. Set it up again on the Mac: Duo Mac › Settings › Devices.',
++    'input-permission': 'Allow Accessibility for Duo Mac on the Mac first.',
++    failed: 'The Mac didn’t unlock. Type the password this time.',
++    paused: 'Paused after three failed tries. Set it up again on the Mac: Duo Mac › Settings › Devices.',
++  }[result];
++  if (text) showBanner(text, result === 'unlocked' ? 'info' : 'error', result === 'unlocked' ? 1500 : 7000);
++}
++
+ function connectionsOff() {
+   showAuth('Connections are off', `Turn on “Allow iPhone connections” in Duo Mac on ${macName()}.`, {
+     buttons: [{ label: 'Try again', primary: true, onClick: () => { showAuth('Connecting…'); link.reconnectNow(); } }],
+@@ -1451,6 +1670,11 @@ function onAuthed(m) {
      if (!link.open || !authed) return;
      sendHello();
      const r = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().bottom);
@@ -1074,7 +1629,7 @@ index 82341af..8255ffe 100644
      const sa = safeArea();
      remoteLog('info', [`layout: inner ${innerWidth}×${innerHeight} screen ${window.screen.width}×${window.screen.height} app ${app.clientHeight} ` +
        `vv ${Math.round(visualViewport?.height || 0)} sat ${sa.top} sab ${sa.bottom} ` +
-@@ -1511,6 +1698,7 @@ link = new Link({
+@@ -1511,6 +1735,7 @@ link = new Link({
        return;
      }
      if (state === 'closed') {
@@ -1082,7 +1637,29 @@ index 82341af..8255ffe 100644
        failures++;
        native?.call({ t: 'clip-watch', on: false }).catch(() => {});
        findMacNearby();
-@@ -1618,7 +1806,11 @@ link = new Link({
+@@ -1556,6 +1781,8 @@ link = new Link({
+     lastProbe = what;
+   },
+   onOpen() {
++    macUnlocking = false;
++    setMacLock(null); // challenges belong to one connection
+     // A fresh connection: earlier problems (permission, capture stopped) are re-reported by the Mac if still there.
+     if (fatal === 'permission' || fatal === 'kicked') fatal = null;
+     // The Mac says 'welcome' (with its name) first; authentication starts from there.
+@@ -1580,6 +1807,12 @@ link = new Link({
+       case 'authed':
+         onAuthed(m);
+         break;
++      case 'mac-lock':
++        setMacLock(m);
++        break;
++      case 'mac-unlock':
++        macUnlockResult(m.result);
++        break;
+       case 'pair-wait':
+         pairWaiting = true;
+         updateAwake();
+@@ -1618,7 +1851,11 @@ link = new Link({
          break;
        case 'keymap': // the Mac's keyboard language changed
          keyboard.setLayout({ iso: m.keyboard?.iso, labels: m.keyboard?.labels });
@@ -1095,7 +1672,7 @@ index 82341af..8255ffe 100644
          break;
        case 'shot-done':
          showBanner(m.ok ? 'Screenshot on the clipboard' : 'The screenshot didn’t work', m.ok ? 'info' : 'error', 2500);
-@@ -1635,12 +1827,19 @@ link = new Link({
+@@ -1635,12 +1872,19 @@ link = new Link({
          break;
        case 'config':
          cfg = m;
@@ -1115,7 +1692,7 @@ index 82341af..8255ffe 100644
          screen.setDisplay(m.display);
          keyboard.setLayout({ iso: m.keyboard?.iso, labels: m.keyboard?.labels });
          setMacApp(m.app);
-@@ -1864,7 +2063,14 @@ function closeIOSKeyboard() {
+@@ -1864,7 +2108,14 @@ function closeIOSKeyboard() {
    iosInput.blur();
  }
  
@@ -1130,7 +1707,7 @@ index 82341af..8255ffe 100644
    iosBar.hidden = true;
    iosInput.style.pointerEvents = 'none';
    clearTimeout(kbTimer);
-@@ -2028,11 +2234,14 @@ document.addEventListener('visibilitychange', () => {
+@@ -2028,11 +2279,14 @@ document.addEventListener('visibilitychange', () => {
      if (link.open && authed) link.close();
      updateAwake();
    } else {
@@ -1467,7 +2044,7 @@ index 70fb085..e2f8784 100644
    hinge: null,          // screen share of the height (the fold); null = automatic for this phone
    hingePad: null,       // the same for the Trackpad layout, kept separately
 diff --git a/web/js/sheet.js b/web/js/sheet.js
-index 1e7f918..e1c3d66 100644
+index 1e7f918..5d176fb 100644
 --- a/web/js/sheet.js
 +++ b/web/js/sheet.js
 @@ -1,7 +1,7 @@
@@ -1595,7 +2172,7 @@ index 1e7f918..e1c3d66 100644
      <div>
        <div class="t">Duo Mac</div>
 -      <div class="d">Fold-inch, 2026 · Duo edition<br>
-+      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.1${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''}<br>
++      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.1${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''} · face v0.1${i.connected ? ` (Mac: ${esc(i.faceIdUnlock || 'old')})` : ''}<br>
          Brain: ${esc(mac.name || 'your Mac')}${mac.chip ? ` (${esc(mac.chip)}${mac.memory ? `, ${mac.memory} GB` : ''})` : ''}<br>
          ${esc(mac.os || '')}${pt ? ` · Display ${pt}` : ''}${i.layout ? `<br>Keyboard: ${esc(i.layout)}` : ''}
          ${i.test ? '<br><b style="color:#ffb340">Test pattern mode</b>' : ''}</div>

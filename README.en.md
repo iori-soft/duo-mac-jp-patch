@@ -35,7 +35,15 @@ Hold your left thumb on the left 1/3 of the trackpad while flicking the right 2/
 - **One-tap multi-monitor switching**: Cycle through multiple displays connected to your Mac with a single tap from the Display button on the keyboard top row or floating toolbar (can be toggled in Settings › Floating buttons).
 - **Per-display zoom & position memory**: Preserves each display's zoom scale and viewport position across display switches and reconnects.
 
-### 4. Layout, UI & Authentication Improvements
+### 4. Unlock Mac Lock Screen with iPhone Face ID (Optional / Opt-in)
+- **Passkey (Face ID) lock screen unlock**: While your Mac is locked, tap the "Unlock Mac with Face ID" button on your iPhone (or authenticate with Face ID on a fresh connection) to unlock the Mac's lock screen.
+- **Safety checks**: The Mac issues a one-time random challenge only while locked and verifies the iPhone's Secure Enclave signature (never triggered by PIN or auto-reconnect; checks that your own lock screen is still active before every keystroke; pauses after 3 consecutive failures).
+- **How to enable**: On your Mac, open `Duo Mac › Settings › Devices › Unlock this Mac with Face ID` and click **Set Up…** (click **Turn Off** to disable and delete the saved password).
+
+> This feature is completely optional. If enabled, your Mac's login password is stored in that Mac's own login keychain and is never sent to your iPhone or over the network. Unless you register it via "Set Up…", nothing is stored and the feature does nothing.
+> Note: Does not work immediately after a reboot or logout (before Duo Mac is running). Re-run "Set Up Again…" if you rebuild the Mac helper or change your Mac password.
+
+### 5. Layout, UI & Authentication Improvements
 - **Available across all layouts with per-layout memory**: Use the Kana layout in Laptop / Keyboard / Trackpad / Screen Only / Remote, with each layout remembering its own pad/keyboard mode (defaults: Laptop = KB+Pad, Keyboard = KB only).
 - **Draggable split handle**: Drag the center bar between screen and deck to resize the split ratio live (double-tap to reset to automatic).
 - **`Pad / Keyboard` ratio slider** in Settings.
@@ -46,7 +54,7 @@ Hold your left thumb on the left 1/3 of the trackpad while flicking the right 2/
 
 ## How to Apply & Build
 
-> **Note**: Almost all improvements (Japanese JIS keyboard with `Eisu`/`Kana`, left-thumb 3-zone gestures, one-tap multi-monitor switching & per-display zoom memory, draggable split handle, Face ID retry, etc.) are applied **just by replacing `web/` on your Mac (no Xcode rebuild needed)**.
+> **Note**: Keyboard, trackpad, multi-monitor switching, and UI improvements work with just the Mac `web/` update. To include Face ID lock-screen unlock as well, simply run `./build.sh` in Step 3 and restart Duo Mac on your Mac (no iPhone app rebuild required).
 > Step 4 (iOS native app rebuild) is recommended if you also want the portrait bottom-edge swipe adjustment (`WebViewController.swift`).
 
 ### 1. Clone upstream and do an initial build first (skip if Duo Mac is already installed)
@@ -79,25 +87,25 @@ git apply --check duomac-jp-custom.patch
 git apply duomac-jp-custom.patch
 ```
 
-### 3. Deploy the Web UI on your Mac (completes almost all features; no rebuild needed)
+### 3. Build & deploy on your Mac (no iPhone app rebuild needed)
 
-Copying `web/` updates the iPhone UI immediately. All you need to run is:
+All you need to run is:
 
 ```bash
 ./build.sh
 ```
 
-This achieves the same result as running the following commands manually (backup is optional):
+(Do **not** pass `--app`, or macOS will ask you to re-allow permissions.) Afterwards, **quit and reopen Duo Mac on your Mac**, then force-quit and reopen Duo Mac on your iPhone.
 
-```bash
-# Back up existing web/ (optional)
-cp -a "$HOME/Library/Application Support/Duo Mac/web" "$HOME/Library/Application Support/Duo Mac/web.bak"
-
-# Deploy patched web/
-rsync -a --delete ./web/ "$HOME/Library/Application Support/Duo Mac/web/"
-```
-
-Force-quit and reopen Duo Mac on your iPhone to load the updated UI.
+> Tip: If you only want to update the Web UI without Face ID lock-screen unlock, you can sync `web/` directly (backup is optional):
+>
+> ```bash
+> # Back up existing web/ (optional)
+> cp -a "$HOME/Library/Application Support/Duo Mac/web" "$HOME/Library/Application Support/Duo Mac/web.bak"
+>
+> # Deploy patched web/
+> rsync -a --delete ./web/ "$HOME/Library/Application Support/Duo Mac/web/"
+> ```
 
 ### 4. (Recommended) Rebuild & install the iOS native app
 
