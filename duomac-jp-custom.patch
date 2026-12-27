@@ -807,7 +807,7 @@ index 8b34e3a..8e1e7f2 100644
  #screen-area.dragging::after {
    content: "";
 diff --git a/web/index.html b/web/index.html
-index eb2b210..76bfa96 100644
+index eb2b210..cc15d93 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -14,18 +14,18 @@
@@ -827,13 +827,13 @@ index eb2b210..76bfa96 100644
 -<link rel="modulepreload" href="js/pairview.js">
 -<link rel="modulepreload" href="js/cursor.js">
 +<link rel="stylesheet" href="app.css?portrait=62">
-+<link rel="modulepreload" href="js/main.js?portrait=64">
++<link rel="modulepreload" href="js/main.js?portrait=65">
 +<link rel="modulepreload" href="js/settings.js?portrait=64">
 +<link rel="modulepreload" href="js/net.js?portrait=4">
 +<link rel="modulepreload" href="js/screen.js?portrait=64">
 +<link rel="modulepreload" href="js/keyboard.js?portrait=64">
 +<link rel="modulepreload" href="js/trackpad.js?portrait=64">
-+<link rel="modulepreload" href="js/sheet.js?portrait=64">
++<link rel="modulepreload" href="js/sheet.js?portrait=65">
 +<link rel="modulepreload" href="js/auth.js?portrait=4">
 +<link rel="modulepreload" href="js/appkeys.js?portrait=4">
 +<link rel="modulepreload" href="js/pairview.js?portrait=4">
@@ -869,7 +869,7 @@ index eb2b210..76bfa96 100644
    <input id="ios-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="Type on the Mac">
  </div>
 -<script type="module" src="js/main.js"></script>
-+<script type="module" src="js/main.js?portrait=64"></script>
++<script type="module" src="js/main.js?portrait=65"></script>
  </body>
  </html>
 diff --git a/web/js/auth.js b/web/js/auth.js
@@ -1294,7 +1294,7 @@ index 677013c..aba9ace 100644
        default:
          if (k.down) {
 diff --git a/web/js/main.js b/web/js/main.js
-index 82341af..2b37949 100644
+index 82341af..70ba84b 100644
 --- a/web/js/main.js
 +++ b/web/js/main.js
 @@ -1,21 +1,21 @@
@@ -1322,7 +1322,7 @@ index 82341af..2b37949 100644
 +import { Screen, LidTouch } from './screen.js?portrait=64';
 +import { Keyboard, MOD } from './keyboard.js?portrait=64';
 +import { Trackpad } from './trackpad.js?portrait=64';
-+import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=64';
++import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=65';
 +import { sound } from './sound.js?portrait=64';
 +import { haptic, tapHaptic, addHapticSwitch } from './haptics.js?portrait=64';
 +import { native } from './native.js?portrait=4';
@@ -2364,7 +2364,7 @@ index 70fb085..2446d95 100644
    hinge: null,          // screen share of the height (the fold); null = automatic for this phone
    hingePad: null,       // the same for the Trackpad layout, kept separately
 diff --git a/web/js/sheet.js b/web/js/sheet.js
-index 1e7f918..e02fdbc 100644
+index 1e7f918..bc8b397 100644
 --- a/web/js/sheet.js
 +++ b/web/js/sheet.js
 @@ -1,7 +1,7 @@
@@ -2495,7 +2495,7 @@ index 1e7f918..e02fdbc 100644
      <div>
        <div class="t">Duo Mac</div>
 -      <div class="d">Fold-inch, 2026 · Duo edition<br>
-+      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.1${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''} · face v0.2${i.connected ? ` (Mac: ${esc(i.faceIdUnlock || 'old')})` : ''}<br>
++      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.2${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''} · face v0.2${i.connected ? ` (Mac: ${esc(i.faceIdUnlock || 'old')})` : ''}<br>
          Brain: ${esc(mac.name || 'your Mac')}${mac.chip ? ` (${esc(mac.chip)}${mac.memory ? `, ${mac.memory} GB` : ''})` : ''}<br>
          ${esc(mac.os || '')}${pt ? ` · Display ${pt}` : ''}${i.layout ? `<br>Keyboard: ${esc(i.layout)}` : ''}
          ${i.test ? '<br><b style="color:#ffb340">Test pattern mode</b>' : ''}</div>
