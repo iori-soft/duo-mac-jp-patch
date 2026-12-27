@@ -378,7 +378,7 @@ index 0000000..7df5275
 +    }
 +}
 diff --git a/helper/Sources/NanoHelper/NanoCore.swift b/helper/Sources/NanoHelper/NanoCore.swift
-index edf3b69..68152bd 100644
+index edf3b69..60e3602 100644
 --- a/helper/Sources/NanoHelper/NanoCore.swift
 +++ b/helper/Sources/NanoHelper/NanoCore.swift
 @@ -133,6 +133,8 @@ final class NanoCore {
@@ -431,7 +431,51 @@ index edf3b69..68152bd 100644
          if r.nanoFailed {
              s.send(["t": "notice", "level": "info", "code": "nano-unavailable",
                      "msg": "The Duo display couldn't be created on this Mac; showing the Mac's screen instead."])
-@@ -1200,6 +1229,7 @@ final class NanoCore {
+@@ -1147,12 +1176,42 @@ final class NanoCore {
+     /// The app in front on the Mac (any thread): its bundle ID and name.
+     var frontApp: [String: Any] { frontLock.lock(); defer { frontLock.unlock() }; return _frontApp }
+ 
++    /// Best-matching display index in `displays` for `pid`'s frontmost normal on-screen window.
++    private func displayIndexForApp(_ pid: pid_t) -> Int? {
++        let list = displays
++        guard list.count > 1,
++              let wins = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
++            return nil
++        }
++        for w in wins {
++            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid,
++                  (w[kCGWindowLayer as String] as? Int ?? -1) == 0,
++                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
++                  let bDict = w[kCGWindowBounds as String] as? NSDictionary,
++                  let rect = CGRect(dictionaryRepresentation: bDict),
++                  rect.width >= 50, rect.height >= 50 else { continue }
++            var bestIdx: Int?
++            var bestArea: CGFloat = 0
++            for (i, d) in list.enumerated() {
++                let inter = rect.intersection(d.bounds)
++                if !inter.isNull {
++                    let area = inter.width * inter.height
++                    if area > bestArea { bestArea = area; bestIdx = i }
++                }
++            }
++            if let bestIdx { return bestIdx }
++        }
++        return nil
++    }
++
+     /// main thread. Duo Mac's own windows don't count: the keys stay those of the app you were in.
+     @discardableResult
+     private func noteFrontApp(_ app: NSRunningApplication?) -> Bool {
+         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
++        var info: [String: Any] = ["id": app.bundleIdentifier ?? "", "name": app.localizedName ?? ""]
++        if let di = displayIndexForApp(app.processIdentifier) { info["display"] = di }
+         frontLock.lock(); defer { frontLock.unlock() }
+-        _frontApp = ["id": app.bundleIdentifier ?? "", "name": app.localizedName ?? ""]
++        _frontApp = info
+         return true
+     }
+ 
+@@ -1200,6 +1259,7 @@ final class NanoCore {
              "files": ["picture": "/mac-picture.png?k=\(fileKey)", "profile": "/duo-mac-local.mobileconfig?k=\(fileKey)"],
              "route": s.peer.local ? "local" : s.peer.viaTailscale ? "tailscale" : "direct",
              "app": frontApp,
@@ -439,7 +483,7 @@ index edf3b69..68152bd 100644
              // What each Desktop size would be at this shape (Settings shows it under each choice).
              "nanoSizes": Dictionary(uniqueKeysWithValues: ["large", "default", "more"].map { k in
                  let p = nanoPoints(for: s, size: k); return (k, [p.w, p.h])
-@@ -1325,6 +1355,7 @@ final class NanoCore {
+@@ -1325,6 +1385,7 @@ final class NanoCore {
                  self.detach(s)
                  return
              }
@@ -546,7 +590,7 @@ index e630743..d72a7e8 100755
  }
  # Right after the old profiles are removed, Xcode can still reach for one of them ("Build input file
 diff --git a/web/app.css b/web/app.css
-index 8b34e3a..0df89c7 100644
+index 8b34e3a..8e1e7f2 100644
 --- a/web/app.css
 +++ b/web/app.css
 @@ -407,7 +407,7 @@ html.native-video #screen { visibility: hidden; }
@@ -644,9 +688,11 @@ index 8b34e3a..0df89c7 100644
  .key {
    position: relative;
    flex: var(--w, 1) 1 0;
-@@ -748,9 +797,14 @@ html.native-video #screen { visibility: hidden; }
+@@ -747,10 +796,16 @@ html.native-video #screen { visibility: hidden; }
+ /* The app in front's keys (appkeys.js), in the top row instead of F1–F12 (fn brings those back). */
  .fnrow.apps .key.fn, .fnrow:not(.apps) .key.appk, .key.appk.off { display: none; }
  .key.appk { font-size: max(7px, calc(var(--u) * .22)); letter-spacing: .01em; }
++.key.appk.slot-empty { opacity: .22; pointer-events: none; }
  .key.appk .al { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4%; display: grid; place-items: center; }
 -.key.appk svg { width: calc(var(--u) * .34); height: calc(var(--u) * .34); }
 +.key.appk svg { width: calc(var(--u) * .36); height: calc(var(--u) * .36); }
@@ -661,7 +707,7 @@ index 8b34e3a..0df89c7 100644
  .key.power.attn svg { color: #fff; animation: pulse 1.6s ease-in-out infinite; }
  
  .key.caps .led {
-@@ -770,6 +824,10 @@ html.native-video #screen { visibility: hidden; }
+@@ -770,6 +825,10 @@ html.native-video #screen { visibility: hidden; }
  /* ISO return: an upside-down L made of two pieces that overlap the row gap */
  .key.iso-top, .key.iso-bot { background: var(--key-bot); }
  .key.iso-top { border-bottom-right-radius: 0; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07); }
@@ -672,7 +718,7 @@ index 8b34e3a..0df89c7 100644
  .key.iso-bot {
    border-top-left-radius: 0;
    border-top-right-radius: 0;
-@@ -777,6 +835,11 @@ html.native-video #screen { visibility: hidden; }
+@@ -777,6 +836,11 @@ html.native-video #screen { visibility: hidden; }
    height: calc(100% + var(--u) * .14);
    box-shadow: 0 1px 1.5px rgba(0, 0, 0, .55);
  }
@@ -684,7 +730,7 @@ index 8b34e3a..0df89c7 100644
  
  .arrows {
    flex: var(--w, 3) 1 0;
-@@ -795,6 +858,7 @@ html.native-video #screen { visibility: hidden; }
+@@ -795,11 +859,13 @@ html.native-video #screen { visibility: hidden; }
  }
  .arrows .mid .key { height: auto; flex: 1 1 0; }
  .arrows > .key { flex: 1 1 0; height: 48%; }
@@ -692,8 +738,51 @@ index 8b34e3a..0df89c7 100644
  .key.arrow { font-size: calc(var(--u) * .24); }
  
  #padzone {
-@@ -812,6 +876,24 @@ html.native-video #screen { visibility: hidden; }
+   position: absolute;
+   touch-action: none;
++  transition: top .16s ease-out, height .16s ease-out;
  }
+ 
+ #trackpad {
+@@ -807,11 +873,60 @@ html.native-video #screen { visibility: hidden; }
+   border-radius: calc(var(--u) * .34);
+   background: var(--pad);
+   box-shadow: inset 0 0 0 1px var(--pad-edge), inset 0 1px 6px rgba(0, 0, 0, .18);
+-  transition: box-shadow .15s;
++  transition: box-shadow .15s, top .16s ease-out, height .16s ease-out, background .16s ease-out;
+   overflow: hidden;
+ }
++#deck.pad-touching #keyboard {
++  pointer-events: none;
++}
++#deck.pad-expanded #padzone {
++  top: var(--pad-expand-top) !important;
++  height: var(--pad-expand-h) !important;
++  z-index: 6;
++}
++#deck.pad-expanded #trackpad {
++  top: 0 !important;
++  height: var(--pad-expand-tp-h) !important;
++  background-color: rgba(24, 26, 32, .86);
++  backdrop-filter: blur(8px);
++  -webkit-backdrop-filter: blur(8px);
++  box-shadow: inset 0 0 0 1.5px rgba(10, 132, 255, .55), 0 -6px 24px rgba(0, 0, 0, .45);
++}
++#deck.pad-expanded #trackpad.wheel-mode {
++  background-size: 100% 100%;
++  background-position: left top;
++  background-repeat: no-repeat;
++}
++#deck.pad-expanded #trackpad.wheel-zoom-mode {
++  background-size: 100% calc(var(--pad-zone-h) * .45), 100% 100%;
++  background-position: left 0 bottom calc(var(--pad-zone-h) * .55), left top;
++  background-repeat: no-repeat;
++}
++#deck.pad-expanded #trackpad.wheel-pan-mode {
++  background-size: 100% calc(var(--pad-zone-h) * .55), 100% 100%;
++  background-position: left bottom, left top;
++  background-repeat: no-repeat;
++}
  #trackpad.touching { box-shadow: inset 0 0 0 1px var(--pad-edge), inset 0 0 18px rgba(255, 255, 255, .08); }
  #trackpad.dragging { box-shadow: inset 0 0 0 2px rgba(90, 170, 255, .7), inset 0 0 18px rgba(90, 170, 255, .15); }
 +#trackpad.wheel-mode {
@@ -718,7 +807,7 @@ index 8b34e3a..0df89c7 100644
  #screen-area.dragging::after {
    content: "";
 diff --git a/web/index.html b/web/index.html
-index eb2b210..096f521 100644
+index eb2b210..76bfa96 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -14,18 +14,18 @@
@@ -737,14 +826,14 @@ index eb2b210..096f521 100644
 -<link rel="modulepreload" href="js/appkeys.js">
 -<link rel="modulepreload" href="js/pairview.js">
 -<link rel="modulepreload" href="js/cursor.js">
-+<link rel="stylesheet" href="app.css?portrait=51">
-+<link rel="modulepreload" href="js/main.js?portrait=54">
-+<link rel="modulepreload" href="js/settings.js?portrait=4">
++<link rel="stylesheet" href="app.css?portrait=62">
++<link rel="modulepreload" href="js/main.js?portrait=64">
++<link rel="modulepreload" href="js/settings.js?portrait=64">
 +<link rel="modulepreload" href="js/net.js?portrait=4">
-+<link rel="modulepreload" href="js/screen.js?portrait=39">
-+<link rel="modulepreload" href="js/keyboard.js?portrait=42">
-+<link rel="modulepreload" href="js/trackpad.js?portrait=50">
-+<link rel="modulepreload" href="js/sheet.js?portrait=53">
++<link rel="modulepreload" href="js/screen.js?portrait=64">
++<link rel="modulepreload" href="js/keyboard.js?portrait=64">
++<link rel="modulepreload" href="js/trackpad.js?portrait=64">
++<link rel="modulepreload" href="js/sheet.js?portrait=64">
 +<link rel="modulepreload" href="js/auth.js?portrait=4">
 +<link rel="modulepreload" href="js/appkeys.js?portrait=4">
 +<link rel="modulepreload" href="js/pairview.js?portrait=4">
@@ -780,7 +869,7 @@ index eb2b210..096f521 100644
    <input id="ios-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" aria-label="Type on the Mac">
  </div>
 -<script type="module" src="js/main.js"></script>
-+<script type="module" src="js/main.js?portrait=54"></script>
++<script type="module" src="js/main.js?portrait=64"></script>
  </body>
  </html>
 diff --git a/web/js/auth.js b/web/js/auth.js
@@ -797,7 +886,7 @@ index c1d7e1c..843cc7a 100644
  /** The iPhone app answers passkey requests itself (Face ID, Secure Enclave key): web views in apps
   *  can't use real passkeys without a paid developer account. Errors come back as DOMException names. */
 diff --git a/web/js/dictation.js b/web/js/dictation.js
-index d9fc140..560ed25 100644
+index d9fc140..664410b 100644
 --- a/web/js/dictation.js
 +++ b/web/js/dictation.js
 @@ -1,8 +1,8 @@
@@ -807,12 +896,12 @@ index d9fc140..560ed25 100644
 -import { native } from './native.js';
 -import { settings } from './settings.js';
 +import { native } from './native.js?portrait=4';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
  
  export class Dictation {
    /** cb: { type(text), openKeyboard(), changed(listening), say(text, level) } */
 diff --git a/web/js/haptics.js b/web/js/haptics.js
-index cf65f4a..a94a55a 100644
+index cf65f4a..cea1624 100644
 --- a/web/js/haptics.js
 +++ b/web/js/haptics.js
 @@ -2,8 +2,8 @@
@@ -821,13 +910,13 @@ index cf65f4a..a94a55a 100644
  // finger, and the tap's own click toggles it, ticking as the finger lifts. Elsewhere: navigator.vibrate.
 -import { settings } from './settings.js';
 -import { native } from './native.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
 +import { native } from './native.js?portrait=4';
  
  export const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 diff --git a/web/js/keyboard.js b/web/js/keyboard.js
-index 677013c..efde5b9 100644
+index 677013c..aba9ace 100644
 --- a/web/js/keyboard.js
 +++ b/web/js/keyboard.js
 @@ -4,9 +4,9 @@
@@ -837,8 +926,8 @@ index 677013c..efde5b9 100644
 -import { settings } from './settings.js';
 -import { addHapticSwitch } from './haptics.js';
 -import { appKeysFor, MAX_APP_KEYS, ICONS as APP_ICONS } from './appkeys.js';
-+import { settings } from './settings.js?portrait=4';
-+import { addHapticSwitch } from './haptics.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
++import { addHapticSwitch } from './haptics.js?portrait=64';
 +import { appKeysFor, MAX_APP_KEYS, ICONS as APP_ICONS } from './appkeys.js?portrait=4';
  
  export const MOD = { shift: 1, control: 2, option: 4, command: 8 };
@@ -851,7 +940,7 @@ index 677013c..efde5b9 100644
  };
  
  const F_CODES = [0, 0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F];
-@@ -73,19 +74,55 @@ const ICONS = {
+@@ -73,21 +74,73 @@ const ICONS = {
    volUp: svg(SPEAKER + '<path d="M10.5 6.2a2.6 2.6 0 0 1 0 3.6M12.4 4.4a5.2 5.2 0 0 1 0 7.2"/>'),
    globe: svg('<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c-2.2 2.5-2.2 9.5 0 12M8 2c2.2 2.5 2.2 9.5 0 12"/>'),
    touchid: svg('<path stroke-linejoin="round" d="M12.95 6.79L14.62 7L14.62 9L12.95 9.21L12.36 10.65L13.39 11.98L11.98 13.39L10.65 12.36L9.21 12.95L9 14.62L7 14.62L6.79 12.95L5.35 12.36L4.02 13.39L2.61 11.98L3.64 10.65L3.05 9.21L1.38 9L1.38 7L3.05 6.79L3.64 5.35L2.61 4.02L4.02 2.61L5.35 3.64L6.79 3.05L7 1.38L9 1.38L9.21 3.05L10.65 3.64L11.98 2.61L13.39 4.02L12.36 5.35Z"/><circle cx="8" cy="8" r="2.1"/>'), // settings (where a MacBook has Touch ID)
@@ -862,16 +951,37 @@ index 677013c..efde5b9 100644
  
 -function rows(iso) {
 -  const K = (c) => ({ c, w: 1, kind: 'char' });
-+function rows(iso, portrait = false, kana = false) {
++function rows(iso, portrait = false, kana = false, twoRows = false) {
 +  const K = (c, w = 1) => ({ c, w, kind: 'char' });
    const S = (c, w, label, align, extra = {}) => ({ c, w, kind: 'special', label, align, ...extra });
    const M = (c, w, mod, sym, label, align) => ({ c, w, kind: 'mod', mod, sym, label, align });
-   const fnRow = [S(0x35, 1.5, 'esc', 'l', { esc: true })];
-   for (let n = 1; n <= 12; n++) fnRow.push({ c: F_CODES[n], w: 1, kind: 'fn', n });
-   // The app in front's keys (appkeys.js) share the 12 keys' room; fn swaps in F1–F12.
-   for (let i = 0; i < MAX_APP_KEYS; i++) fnRow.push({ c: -1, w: 1, kind: 'appk', slot: i });
-+  fnRow.push({ c: -1, w: 1, kind: 'padtoggle' });
-   fnRow.push({ c: -1, w: 1, kind: 'power' });
+-  const fnRow = [S(0x35, 1.5, 'esc', 'l', { esc: true })];
+-  for (let n = 1; n <= 12; n++) fnRow.push({ c: F_CODES[n], w: 1, kind: 'fn', n });
+-  // The app in front's keys (appkeys.js) share the 12 keys' room; fn swaps in F1–F12.
+-  for (let i = 0; i < MAX_APP_KEYS; i++) fnRow.push({ c: -1, w: 1, kind: 'appk', slot: i });
+-  fnRow.push({ c: -1, w: 1, kind: 'power' });
++  const topRows = [];
++  if (twoRows) {
++    // Row 1: ESC + 6 keys + Settings = 8 keys total
++    const r1 = [S(0x35, 1, 'esc', 'l', { esc: true })];
++    for (let n = 1; n <= 6; n++) r1.push({ c: F_CODES[n], w: 1, kind: 'fn', n });
++    for (let i = 0; i < 6; i++) r1.push({ c: -1, w: 1, kind: 'appk', slot: i });
++    r1.push({ c: -1, w: 1, kind: 'power' });
++    // Row 2: 8 keys total (remaining app keys / Display / Pad/KB / future direct task switcher space)
++    const r2 = [];
++    for (let n = 7; n <= 12; n++) r2.push({ c: F_CODES[n], w: 1, kind: 'fn', n });
++    for (let i = 6; i < 14; i++) r2.push({ c: -1, w: 1, kind: 'appk', slot: i });
++    r2.push({ c: -1, w: 1, kind: 'padtoggle' });
++    topRows.push(r1, r2);
++  } else {
++    const fnRow = [S(0x35, 1.5, 'esc', 'l', { esc: true })];
++    for (let n = 1; n <= 12; n++) fnRow.push({ c: F_CODES[n], w: 1, kind: 'fn', n });
++    // The app in front's keys (appkeys.js) share the 12 keys' room; fn swaps in F1–F12.
++    for (let i = 0; i < MAX_APP_KEYS; i++) fnRow.push({ c: -1, w: 1, kind: 'appk', slot: i });
++    fnRow.push({ c: -1, w: 1, kind: 'padtoggle' });
++    fnRow.push({ c: -1, w: 1, kind: 'power' });
++    topRows.push(fnRow);
++  }
 +  if (portrait) {
 +    // Retain the Mac's physical key codes and its active input source.
 +    const chars = (...codes) => codes.map((c) => K(c));
@@ -879,7 +989,7 @@ index 677013c..efde5b9 100644
 +    // Toggle between Japanese (0x68 Kana) and Alphanumeric (0x66 Eisu), or send a fixed input key.
 +    const input = (c, label, w = 1.2, fixed = false) => ({ c, label, w, kind: 'input', fixed });
 +    return [
-+      fnRow,
++      ...topRows,
 +      [...(kana ? [input(0x66, '英数', 1, true)] : []),
 +        ...chars(...(iso ? [0x0A] : []), 0x32, 0x1B, 0x18, 0x21, 0x1E, 0x2A, 0x29, 0x27, 0x2C)],
 +      chars(0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D),
@@ -907,17 +1017,24 @@ index 677013c..efde5b9 100644
 +    ];
 +  }
    return [
-     fnRow,
+-    fnRow,
++    ...topRows,
      [K(iso ? 0x0A : 0x32), K(0x12), K(0x13), K(0x14), K(0x15), K(0x17), K(0x16), K(0x1A), K(0x1C), K(0x19), K(0x1D),
-@@ -116,6 +153,7 @@ export class Keyboard {
+       K(0x1B), K(0x18), S(0x33, 1.5, 'delete', 'r')],
+     [S(0x30, 1.5, 'tab', 'l'), K(0x0C), K(0x0D), K(0x0E), K(0x0F), K(0x11), K(0x10), K(0x20), K(0x22), K(0x1F), K(0x23),
+@@ -116,8 +169,11 @@ export class Keyboard {
      this.keys = [];
      this.touches = new Map();
      this.caps = false;
 +    this.jpMode = false;
      this.mods = { shift: newMod(), control: newMod(), option: newMod(), command: newMod(), fn: newMod() };
      this.popKey = null;
++    this.lastApp = null;
++    this.twoRows = !!settings.topRowTwoRows;
      this.appKeys = appKeysFor(null);
-@@ -147,6 +185,13 @@ export class Keyboard {
+ 
+     root.addEventListener('pointerdown', (e) => {
+@@ -147,6 +203,13 @@ export class Keyboard {
      this.build();
    }
  
@@ -931,7 +1048,7 @@ index 677013c..efde5b9 100644
    setLayout({ iso, labels }) {
      const changed = !!iso !== this.iso;
      this.iso = !!iso;
-@@ -155,6 +200,16 @@ export class Keyboard {
+@@ -155,21 +218,56 @@ export class Keyboard {
      else this.refreshLabels();
    }
  
@@ -948,16 +1065,37 @@ index 677013c..efde5b9 100644
    keyEl(code) {
      return this.keys.find((k) => k.c === code)?.el;
    }
-@@ -165,11 +220,20 @@ export class Keyboard {
+ 
++  setTopRowConfig() {
++    const two = !!settings.topRowTwoRows;
++    this.appKeys = appKeysFor(settings.topRowFixed ? null : this.lastApp);
++    if (this.twoRows !== two) {
++      this.twoRows = two;
++      this.build();
++    } else {
++      this.renderAppKeys();
++    }
++  }
++
+   // ───── Building ─────
+ 
+   build() {
      this.releaseAll();
      this.root.textContent = '';
      this.keys = [];
 -    rows(this.iso).forEach((row, i) => {
-+    rows(this.iso, this.portrait, this.kana).forEach((row, i) => {
++    this.fnRowEl = null;
++    this.fnRow2El = null;
++    const two = !!settings.topRowTwoRows;
++    this.twoRows = two;
++    rows(this.iso, this.portrait, this.kana, two).forEach((row, i) => {
        const r = document.createElement('div');
-       r.className = i === 0 ? 'row fnrow' : 'row';
-       if (i === 0) this.fnRowEl = r;
+-      r.className = i === 0 ? 'row fnrow' : 'row';
+-      if (i === 0) this.fnRowEl = r;
 -      for (const k of row) r.appendChild(k.kind === 'arrows' ? this.makeArrows(k) : this.makeKey(k));
++      if (i === 0) { r.className = 'row fnrow'; this.fnRowEl = r; }
++      else if (two && i === 1) { r.className = 'row fnrow fnrow2'; this.fnRow2El = r; }
++      else r.className = 'row';
 +      for (const k of row) {
 +        if (k.kind === 'spacer') {
 +          const sp = document.createElement('div');
@@ -971,7 +1109,14 @@ index 677013c..efde5b9 100644
        this.root.appendChild(r);
      });
      const top = this.keys.find((k) => k.isoTop), bot = this.keys.find((k) => k.isoBottom);
-@@ -187,8 +251,19 @@ export class Keyboard {
+@@ -182,22 +280,74 @@ export class Keyboard {
+ 
+   /** The Mac switched apps: the top row shows the new one's keys (in place: a key held down stays down). */
+   setApp(app) {
+-    this.appKeys = appKeysFor(app);
++    this.lastApp = app;
++    this.appKeys = appKeysFor(settings.topRowFixed ? null : app);
+     this.renderAppKeys();
    }
  
    renderAppKeys() {
@@ -983,16 +1128,57 @@ index 677013c..efde5b9 100644
 +      if (toolManaged.has(a.i) && !on.has(a.i)) return false;
 +      return true;
 +    });
-+    const list = src.slice(0, MAX_APP_KEYS);
-     for (const k of this.keys) {
-+      if (k.kind === 'padtoggle') {
-+        k.el.classList.toggle('off', settings.padToggleButton === false);
-+        continue;
++    const padOn = settings.padToggleButton !== false;
++    for (const k of this.keys) {
++      if (k.kind === 'padtoggle') k.el.classList.toggle('off', !padOn);
++    }
++    if (this.twoRows) {
++      const hasDisp = !!this.fnRow2El?.querySelector('#cycle-display');
++      const r2Sys = (padOn ? 1 : 0) + (hasDisp ? 1 : 0);
++      const r2AppCap = Math.max(0, 8 - r2Sys);
++      const list = src.slice(0, 6 + r2AppCap);
++      for (const k of this.keys) {
++        if (k.kind !== 'appk') continue;
++        const inR1 = k.slot < 6;
++        const r2Idx = k.slot - 6;
++        if (!inR1 && r2Idx >= r2AppCap) {
++          if (!k.down) k.app = null;
++          k.el.classList.add('off');
++          k.el.classList.remove('slot-empty');
++          continue;
++        }
++        const a = list[k.slot];
++        if (!k.down) k.app = a || null;
++        if (!a) {
++          // Keep 8-key grid geometry uniform in 2-row mode.
++          k.el.classList.remove('off');
++          k.el.classList.add('slot-empty');
++          k.lab.innerHTML = '';
++          k.el.removeAttribute('aria-label');
++          delete k.el.dataset.act;
++          k.el.style.setProperty('--w', 1);
++          continue;
++        }
++        k.el.classList.remove('off', 'slot-empty');
++        k.lab.innerHTML = APP_ICONS[a.i] || a.l;
++        k.el.setAttribute('aria-label', a.l);
++        if (a.act) k.el.dataset.act = a.act; else delete k.el.dataset.act;
++        k.el.style.setProperty('--w', 1);
 +      }
++      return;
++    }
++    const cap = Number(settings.topRowCount) === 10 ? 10 : 12;
++    const hasDisp = !!this.fnRowEl?.querySelector('#cycle-display');
++    const sysCount = 2 + (padOn ? 1 : 0) + (hasDisp ? 1 : 0); // ESC + Settings + optional Pad/KB + optional Display
++    const maxApp = Math.max(0, Math.min(MAX_APP_KEYS, cap - sysCount));
++    const list = src.slice(0, maxApp);
+     for (const k of this.keys) {
        if (k.kind !== 'appk') continue;
        const a = list[k.slot];
        if (!k.down) k.app = a;
-@@ -197,7 +272,7 @@ export class Keyboard {
++      k.el.classList.remove('slot-empty');
+       k.el.classList.toggle('off', !a);
+       if (!a) continue;
        k.lab.innerHTML = APP_ICONS[a.i] || a.l;
        k.el.setAttribute('aria-label', a.l);
        if (a.act) k.el.dataset.act = a.act; else delete k.el.dataset.act;
@@ -1001,7 +1187,7 @@ index 677013c..efde5b9 100644
      }
    }
  
-@@ -218,7 +293,9 @@ export class Keyboard {
+@@ -218,7 +368,9 @@ export class Keyboard {
          if (k.esc) { el.classList.add('esc'); el.textContent = 'esc'; }
          else if (k.label) { el.classList.add('word', k.align); el.innerHTML = `<span class="w">${k.label}</span>`; }
          if (k.isoTop) el.classList.add('iso-top');
@@ -1011,7 +1197,7 @@ index 677013c..efde5b9 100644
          break;
        case 'caps':
          el.classList.add('word', 'l', 'caps');
-@@ -246,10 +323,26 @@ export class Keyboard {
+@@ -246,10 +398,26 @@ export class Keyboard {
          el.classList.add('power');
          el.innerHTML = ICONS.touchid;
          break;
@@ -1038,7 +1224,7 @@ index 677013c..efde5b9 100644
      }
      addHapticSwitch(el);
      this.keys.push(k);
-@@ -258,7 +351,7 @@ export class Keyboard {
+@@ -258,7 +426,7 @@ export class Keyboard {
  
    makeArrows(spec) {
      const box = document.createElement('div');
@@ -1047,7 +1233,7 @@ index 677013c..efde5b9 100644
      box.style.setProperty('--w', spec.w);
      const A = (c, label) => this.makeKey({ c, w: 1, kind: 'arrow', label });
      const mid = document.createElement('div');
-@@ -292,8 +385,9 @@ export class Keyboard {
+@@ -292,8 +460,9 @@ export class Keyboard {
      return base.length === 1 && base.toLowerCase() !== base.toUpperCase() && (r[1] || '') === base.toUpperCase();
    }
  
@@ -1058,7 +1244,15 @@ index 677013c..efde5b9 100644
    }
  
    /** The character a key would type right now (for labels and the pop-up). */
-@@ -391,6 +485,15 @@ export class Keyboard {
+@@ -331,6 +500,7 @@ export class Keyboard {
+     const standard = settings.fnStandard ? !this.active('fn') : this.active('fn');
+     for (const k of this.keys) if (k.kind === 'fn') k.el.classList.toggle('flabel', standard);
+     this.fnRowEl?.classList.toggle('apps', !standard);
++    this.fnRow2El?.classList.toggle('apps', !standard);
+   }
+ 
+   renderMods() {
+@@ -391,6 +561,15 @@ export class Keyboard {
          this.renderMods();
          return;
        }
@@ -1074,7 +1268,7 @@ index 677013c..efde5b9 100644
        case 'caps':
          this.caps = !this.caps;
          this.cb.feedback?.('mod');
-@@ -400,6 +503,15 @@ export class Keyboard {
+@@ -400,6 +579,15 @@ export class Keyboard {
          this.cb.feedback?.('mod');
          this.cb.onPower?.();
          return;
@@ -1090,7 +1284,7 @@ index 677013c..efde5b9 100644
        case 'fn':
          this.pressFn(k);
          return;
-@@ -448,6 +560,8 @@ export class Keyboard {
+@@ -448,6 +636,8 @@ export class Keyboard {
        }
        case 'caps':
        case 'power':
@@ -1100,7 +1294,7 @@ index 677013c..efde5b9 100644
        default:
          if (k.down) {
 diff --git a/web/js/main.js b/web/js/main.js
-index 82341af..57dd53a 100644
+index 82341af..2b37949 100644
 --- a/web/js/main.js
 +++ b/web/js/main.js
 @@ -1,21 +1,21 @@
@@ -1122,22 +1316,22 @@ index 82341af..57dd53a 100644
 -import { Mic } from './mic.js';
 -import { Speaker, opusSupported } from './speaker.js';
 -import { MacCursor } from './cursor.js';
-+import { settings, setSetting, onSetting, freshInstall, DEFAULTS, upgrade, resetSettings } from './settings.js?portrait=4';
++import { settings, setSetting, onSetting, freshInstall, DEFAULTS, upgrade, resetSettings } from './settings.js?portrait=64';
 +import { Link } from './net.js?portrait=4';
 +import { loadDevice, saveDevice, forgetDevice, deviceName, passkeysAvailable, createPasskey, getAssertion } from './auth.js?portrait=4';
-+import { Screen, LidTouch } from './screen.js?portrait=39';
-+import { Keyboard, MOD } from './keyboard.js?portrait=42';
-+import { Trackpad } from './trackpad.js?portrait=50';
-+import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=53';
-+import { sound } from './sound.js?portrait=4';
-+import { haptic, tapHaptic, addHapticSwitch } from './haptics.js?portrait=4';
++import { Screen, LidTouch } from './screen.js?portrait=64';
++import { Keyboard, MOD } from './keyboard.js?portrait=64';
++import { Trackpad } from './trackpad.js?portrait=64';
++import { Sheet, setAutoSplit, DISPLAY_ICON } from './sheet.js?portrait=64';
++import { sound } from './sound.js?portrait=64';
++import { haptic, tapHaptic, addHapticSwitch } from './haptics.js?portrait=64';
 +import { native } from './native.js?portrait=4';
 +import { ICONS, COPY, PASTE, UNDO, REDO, DICTATE, RETURN, appKeysFor } from './appkeys.js?portrait=4';
-+import { Dictation } from './dictation.js?portrait=4';
++import { Dictation } from './dictation.js?portrait=64';
 +import { PairView } from './pairview.js?portrait=4';
 +import { showInstall, hideInstall, browserName } from './install.js?portrait=4';
-+import { Mic } from './mic.js?portrait=4';
-+import { Speaker, opusSupported } from './speaker.js?portrait=4';
++import { Mic } from './mic.js?portrait=64';
++import { Speaker, opusSupported } from './speaker.js?portrait=64';
 +import { MacCursor } from './cursor.js?portrait=4';
  
  const $ = (s) => document.querySelector(s);
@@ -1152,7 +1346,22 @@ index 82341af..57dd53a 100644
  let chimed = false;
  let everConnected = false;
  let failures = 0;
-@@ -178,8 +179,9 @@ const keyboard = new Keyboard($('#keyboard'), $('#keypop'), {
+@@ -141,7 +142,13 @@ function sendNow(m) {
+ // so letting go of it afterwards doesn't latch it.
+ const pointer = {
+   touched() { keyboard.markUsed(); },
+-  move(dx, dy) { acc.mx += dx; acc.my += dy; macCursor.moved(dx, dy, moveSeq + 1); flushSoon(); },
++  move(dx, dy) {
++    const z = Math.max(1, screen?.zoom?.s || 1);
++    const sdx = dx / z, sdy = dy / z;
++    acc.mx += sdx; acc.my += sdy;
++    macCursor.moved(sdx, sdy, moveSeq + 1);
++    flushSoon();
++  },
+   abs(nx, ny) {
+     flush(true);
+     const x = Math.round(nx * 10000) / 10000, y = Math.round(ny * 10000) / 10000;
+@@ -178,8 +185,9 @@ const keyboard = new Keyboard($('#keyboard'), $('#keypop'), {
    },
    onMods: (kb) => showHeldCommand(kb),
    onAction(a) {
@@ -1163,7 +1372,49 @@ index 82341af..57dd53a 100644
      else sendNow({ t: 'act', a });
    },
    onPower() { sheet.isOpen ? sheet.close() : openSheet(); },
-@@ -231,6 +233,11 @@ const trackpad = new Trackpad($('#padzone'), $('#trackpad'), {
+@@ -224,6 +232,41 @@ function zoomMac(phase, ratio) {
+     sendNow({ t: 'z', p: 'e' });
+   }
+ }
++// Interactive trackpad mode: touching the pad expands it over 80% of the keyboard area until all fingers lift.
++let padCollapseTimer = 0;
++function collapseInteractivePad() {
++  clearTimeout(padCollapseTimer);
++  padCollapseTimer = 0;
++  const deck = $('#deck');
++  deck?.classList.remove('pad-expanded', 'pad-touching');
++}
++function setPadActive(active) {
++  const deck = $('#deck');
++  if (!deck) return;
++  if (!settings.interactivePad || !deck.dataset.canExpandPad) {
++    collapseInteractivePad();
++    return;
++  }
++  if (active) {
++    clearTimeout(padCollapseTimer);
++    padCollapseTimer = 0;
++    deck.classList.add('pad-expanded', 'pad-touching');
++  } else {
++    deck.classList.remove('pad-touching');
++    clearTimeout(padCollapseTimer);
++    const delayMs = Math.round(Math.max(0.2, Number(settings.interactivePadDelay ?? 1.0)) * 1000);
++    padCollapseTimer = setTimeout(() => {
++      deck.classList.remove('pad-expanded');
++      padCollapseTimer = 0;
++    }, delayMs);
++  }
++}
++$('#keyboard').addEventListener('pointerdown', () => {
++  if ($('#deck')?.classList.contains('pad-expanded') && !$('#deck')?.classList.contains('pad-touching')) {
++    collapseInteractivePad();
++  }
++}, { capture: true });
++
+ const trackpad = new Trackpad($('#padzone'), $('#trackpad'), {
+   ...pointer,
+   probe: () => probeText(),
+@@ -231,7 +274,13 @@ const trackpad = new Trackpad($('#padzone'), $('#trackpad'), {
    scroll: scrollMac,
    scrollEnd,
    zoom: zoomMac,
@@ -1173,9 +1424,11 @@ index 82341af..57dd53a 100644
 +  },
 +  localPan: (dx, dy) => screen.panBy(dx * 1.3, dy * 1.3),
    swipe3: swipeMac,
++  padActive: setPadActive,
    touched() {
      keyboard.markUsed();
-@@ -333,6 +340,49 @@ function setMacApp(app) {
+     const hint = $('#trackpad .hint');
+@@ -333,6 +382,65 @@ function setMacApp(app) {
    keyboard.setApp(app || null);
    renderRemoteKeys(app || null);
  }
@@ -1196,13 +1449,29 @@ index 82341af..57dd53a 100644
 +function placeDisplayButton() {
 +  const list = displayList();
 +  const current = list.findIndex(d => d.i === cfg.displayIndex);
-+  if (current < 0) { displayButton.remove(); return; }
++  if (current < 0) {
++    const wasInKb = !!displayButton.closest('#keyboard');
++    displayButton.remove();
++    if (wasInKb) keyboard.renderAppKeys();
++    return;
++  }
 +  const v = view();
 +  const inKeys = v.layout === 'laptop' || v.layout === 'keyboard';
-+  const anchor = inKeys ? powerKey() : $('#tool-set');
-+  if (anchor && displayButton.nextElementSibling !== anchor) anchor.before(displayButton);
++  let anchor = null;
++  if (inKeys && settings.topRowTwoRows && keyboard.fnRow2El) {
++    anchor = keyboard.fnRow2El.querySelector('.padtoggle');
++    if (anchor) {
++      if (displayButton.nextElementSibling !== anchor) anchor.before(displayButton);
++    } else if (displayButton.parentElement !== keyboard.fnRow2El) {
++      keyboard.fnRow2El.appendChild(displayButton);
++    }
++  } else {
++    anchor = inKeys ? powerKey() : $('#tool-set');
++    if (anchor && displayButton.nextElementSibling !== anchor) anchor.before(displayButton);
++  }
 +  displayButton.lastElementChild.textContent = String(current + 1);
 +  displayButton.setAttribute('aria-label', `Display ${current + 1} of ${list.length}. Next: ${list[(current + 1) % list.length].name}`);
++  if (inKeys) keyboard.renderAppKeys();
 +}
 +function clearPendingDisplay() {
 +  clearTimeout(displayTimer);
@@ -1225,7 +1494,7 @@ index 82341af..57dd53a 100644
  function renderToolKeys() {
    const box = $('#tool-keys');
    box.textContent = '';
-@@ -381,7 +431,7 @@ function renderRemoteKeys(app = remoteApp) {
+@@ -381,7 +489,7 @@ function renderRemoteKeys(app = remoteApp) {
      b.addEventListener('pointerdown', (e) => {
        e.preventDefault();
        b.classList.add('pressed');
@@ -1234,7 +1503,7 @@ index 82341af..57dd53a 100644
        else if (a.act === 'settings') { haptic(); sheet.isOpen ? sheet.close() : openSheet(); }
        else runKey(a);
      });
-@@ -458,9 +508,82 @@ function showTypeButton() {
+@@ -458,9 +566,82 @@ function showTypeButton() {
  }
  $('#type-btn')?.addEventListener('click', () => { $('#type-btn').hidden = true; openIOSKeyboard(); });
  // Without the keyboard (Trackpad and Screen only layouts): the iPhone keyboard and Settings, always at hand.
@@ -1318,7 +1587,7 @@ index 82341af..57dd53a 100644
  // Screen only: the screen is touched where you point (LidTouch), or is one big trackpad.
  const screenIsPad = () => { const v = view(); return (v.layout === 'screen' || v.layout === 'keyboard') && v.screenTouch === 'trackpad'; };
  const lidTouch = new LidTouch($('#screen-area'), screen, {
-@@ -469,7 +592,7 @@ const lidTouch = new LidTouch($('#screen-area'), screen, {
+@@ -469,7 +650,7 @@ const lidTouch = new LidTouch($('#screen-area'), screen, {
  });
  const screenPad = new Trackpad($('#screen-area'), $('#screen-area'), {
    ...pointer, probe: () => probeText(), tapped: (id) => tappedText(id), scroll: scrollMac, scrollEnd, zoom: zoomMac, swipe3: swipeMac,
@@ -1327,7 +1596,7 @@ index 82341af..57dd53a 100644
  });
  
  // ───── Settings sheet ─────
-@@ -519,7 +642,7 @@ const sheet = new Sheet($('#sheet'), {
+@@ -519,7 +700,7 @@ const sheet = new Sheet($('#sheet'), {
      setTimeout(() => link.close(), 150);
      setOverlay('error', 'Session ended', 'Your Mac is back to normal.', 'Reconnect');
    },
@@ -1336,7 +1605,7 @@ index 82341af..57dd53a 100644
    lock: () => {
      sheet.close();
      keyboard.releaseAll();
-@@ -545,7 +668,7 @@ const sheet = new Sheet($('#sheet'), {
+@@ -545,7 +726,7 @@ const sheet = new Sheet($('#sheet'), {
  
  function sheetInfo() {
    return {
@@ -1345,7 +1614,7 @@ index 82341af..57dd53a 100644
      displays: cfg?.displays, displayIndex: cfg?.displayIndex, nanoActive: !!cfg?.nano,
      layout: cfg?.keyboard?.layout, connected: link.open, rtt: link.rtt, device, micInstalled: cfg?.mic?.installed, micUpdate: cfg?.mic?.update, micOn: mic.running,
      route: link.open ? link.route : '', localReady: !!link.local, localTrusted, tailnet, whisper: whisperStatus,
-@@ -622,7 +745,9 @@ function view() {
+@@ -622,7 +803,9 @@ function view() {
  /** Keyboard layout, automatic: the screen gets everything but what an edge-to-edge keyboard needs. */
  function keyboardSplit() {
    const H = app.clientHeight || innerHeight, W = innerWidth;
@@ -1356,7 +1625,7 @@ index 82341af..57dd53a 100644
    return Math.max(0.4, Math.min(0.8, 1 - deckH / H));
  }
  // The keyboard's height in key units: 5 rows + the top row (0.8) + gaps and the well around them.
-@@ -653,16 +778,31 @@ function layout() {
+@@ -653,16 +836,31 @@ function layout() {
    checkFold(tallTop, winH);
    sideways = innerWidth > winH;
    const v = view();
@@ -1390,7 +1659,7 @@ index 82341af..57dd53a 100644
    const nButtons = toolsEl.querySelectorAll('button:not([hidden])').length;
    const rowW = nButtons * 38 + (nButtons - 1) * 7 + 12;
    const statsW = settings.stats ? 150 : 0;
-@@ -679,7 +819,7 @@ function layout() {
+@@ -679,7 +877,7 @@ function layout() {
    app.style.setProperty('--lid-h', `${remote ? (overlay.className === 'hidden' ? 0 : H) : screenOnly ? H : Math.round(H * split())}px`);
    // Stats live on the trackpad, out of the way; with no trackpad, on the screen.
    // (Full screen: in the same box as the buttons, so they share the bottom line.)
@@ -1399,7 +1668,7 @@ index 82341af..57dd53a 100644
    if (statsEl.parentElement !== statsHome) statsHome.appendChild(statsEl);
    if (!screenOnly) layoutDeck();
    screen.layout();
-@@ -762,12 +902,24 @@ function layoutDeck() {
+@@ -762,12 +960,24 @@ function layoutDeck() {
    const sab = sa.bottom, sal = sa.left, sar = sa.right;
    // Edge to edge: the keyboard as wide as the phone (bigger keys), no MacBook margins or grilles.
    const remoteKb = view().layout === 'remote' && view().kb; // Remote, upright: keyboard over a full-width trackpad
@@ -1428,7 +1697,7 @@ index 82341af..57dd53a 100644
    const aw = W - 2 * padX, ah = H - padTop - padBot;
  
    if (view().layout === 'remote' && !remoteKb) {
-@@ -789,13 +941,13 @@ function layoutDeck() {
+@@ -789,13 +999,13 @@ function layoutDeck() {
      return;
    }
  
@@ -1444,7 +1713,7 @@ index 82341af..57dd53a 100644
      Object.assign(tp.style, { left: `${padX + side}px`, top: `${padTop}px`, width: `${tw}px`, height: `${th}px` });
      if (side) placeSides(padX + side, padTop, tw, th, W); else hideSides();
      for (const id of ['#speaker-l', '#speaker-r']) $(id).classList.remove('on');
-@@ -804,14 +956,27 @@ function layoutDeck() {
+@@ -804,14 +1014,32 @@ function layoutDeck() {
  
    // Keyboard: 15.6u wide × 6.3u tall (keys + well); leave at least ~38% of the height for the trackpad
    // (~34% edge to edge, where it fills the width even when the height is what limits the keys).
@@ -1452,7 +1721,9 @@ index 82341af..57dd53a 100644
 +  const padShare = Math.max(0.10, Math.min(0.55, Number(settings.padShare ?? 0.22)));
 +  const kbY = remoteKb ? Math.max(padTop, sa.top + 6) : floatKb ? 50 : padTop; // Remote: below status bar; Floating KB: below #tools
 +  const nonPortH = floatKb ? Math.max(100, H - kbY - padBot) : ah;
-+  let u = Math.min(aw / 15.6, (nonPortH * (noPad ? 1 : remoteKb ? 0.5 : wide ? (1 - padShare) : 0.6)) / KB_UNITS);
++  const extraTop = settings.topRowTwoRows ? 1 : 0;
++  const kbUnitsNow = KB_UNITS + extraTop * 0.9;
++  let u = Math.min(aw / 15.6, (nonPortH * (noPad ? 1 : remoteKb ? 0.5 : wide ? (1 - padShare) : 0.6)) / kbUnitsNow);
    u = Math.max(12, Math.floor(u * 4) / 4);
    const kbW = wide ? aw : u * 15.6;
 -  const kbX = (W - kbW) / 2, kbY = remoteKb ? Math.max(padTop, sa.top + 6) : padTop; // Remote: at the very top, below the status bar
@@ -1461,22 +1732,25 @@ index 82341af..57dd53a 100644
    // height, plus gaps and the well's padding, which stay at the width's unit).
 -  const uh = remoteKb ? Math.min(u * 2.6, Math.max(u, (H * 0.5 - kbY - u * 0.74) / 5.8)) : u;
 -  const kbH = uh * 5.8 + u * (KB_UNITS - 5.8);
-+  let uh = remoteKb ? Math.min(u * 2.6, Math.max(u, (H * 0.5 - kbY - u * 0.74) / 5.8)) : u;
-+  let kbH = uh * 5.8 + u * (KB_UNITS - 5.8);
++  const rowU = 5.8 + extraTop * 0.8;
++  let uh = remoteKb ? Math.min(u * 2.6, Math.max(u, (H * 0.5 - kbY - u * (kbUnitsNow - rowU)) / rowU)) : u;
++  let kbH = uh * rowU + u * (kbUnitsNow - rowU);
 +  if (portrait) {
-+    // Seven normal rows, a short function row, seven gaps and two well edges.
++    // Seven normal rows, one or two short function rows, gaps and two well edges.
 +    const availH = (remoteKb || floatKb) ? Math.max(160, H - kbY - padBot) : ah;
 +    const reserve = noPad ? 0 : remoteKb ? Math.max(80, availH * Math.max(0.35, padShare)) : Math.max(44, availH * padShare);
 +    const available = Math.max(120, availH - reserve);
-+    u = Math.min(aw / 11.14, available / 8.74);
-+    uh = Math.min(u * 1.45, (available - 0.94 * u) / 7.8);
-+    kbH = uh * 7.8 + u * 0.94;
++    const portRowU = 7.8 + extraTop * 0.8;
++    const portGapU = 0.94 + extraTop * 0.1;
++    u = Math.min(aw / 11.14, available / (portRowU + portGapU));
++    uh = Math.min(u * 1.45, (available - portGapU * u) / portRowU);
++    kbH = uh * portRowU + u * portGapU;
 +  }
 +  if (floatKb) hideSides();
    const kb = $('#keyboard');
    kb.style.setProperty('--u', `${u}px`);
    if (uh !== u) kb.style.setProperty('--uh', `${uh}px`); else kb.style.removeProperty('--uh');
-@@ -819,13 +984,14 @@ function layoutDeck() {
+@@ -819,14 +1047,35 @@ function layoutDeck() {
    deck.style.setProperty('--u', `${u}px`);
  
    // Trackpad: 80% of the keyboard's width (a MacBook's is ~60%, but this one is tiny), down to the bottom.
@@ -1493,9 +1767,30 @@ index 82341af..57dd53a 100644
 +  const zoneHeight = homeSpace ? Math.max(0, H - zoneTop - padBot) : H - zoneTop;
 +  Object.assign(zone.style, { left: '0px', top: `${zoneTop}px`, width: `${W}px`, height: `${zoneHeight}px` });
    Object.assign(tp.style, { left: `${(W - tpW) / 2}px`, top: `${tpTop - zoneTop}px`, width: `${tpW}px`, height: `${tpH}px` });
++  // Interactive trackpad mode: precompute expanded bounds covering bottom 80% of keyboard + pad area.
++  const canExpand = !noPad && tpH > 0;
++  deck.dataset.canExpandPad = canExpand ? '1' : '';
++  if (canExpand) {
++    const cover = Math.max(0.30, Math.min(1.00, Number(settings.interactivePadCover ?? 0.70)));
++    const expTop = Math.round(kbY + kbH * (1 - cover));
++    const expZoneH = Math.max(zoneHeight, Math.round(zoneTop + zoneHeight - expTop));
++    const expTpH = Math.max(tpH, Math.round(tpTop + tpH - expTop));
++    const zoneRatio = Math.max(0, Math.min(1, Number(settings.interactivePadZoneHeight ?? 0.50)));
++    const zoneH = Math.round(tpH + (expTpH - tpH) * zoneRatio);
++    deck.style.setProperty('--pad-expand-top', `${expTop}px`);
++    deck.style.setProperty('--pad-expand-h', `${expZoneH}px`);
++    deck.style.setProperty('--pad-expand-tp-h', `${expTpH}px`);
++    deck.style.setProperty('--pad-zone-h', `${zoneH}px`);
++    deck.dataset.padZoneH = String(zoneH);
++  } else {
++    deck.dataset.padZoneH = '';
++    deck.style.removeProperty('--pad-zone-h');
++    collapseInteractivePad();
++  }
    hideSides(); // the keyboard's top row has them
  
-@@ -867,13 +1033,15 @@ function applyTheme() {
+   // Speaker grilles beside the keyboard when there's room.
+@@ -867,13 +1116,21 @@ function applyTheme() {
  
  let prevLayout = settings.layout;
  onSetting((k, v) => {
@@ -1504,7 +1799,13 @@ index 82341af..57dd53a 100644
    if (k === 'foldCloses') layout();
    if (k === 'screenTouch' || k === 'layout') { lidTouch.reset(); screenPad.reset(); }
 -  if (k === 'hinge' || k === 'hingePad' || k === 'hingeKb' || k === 'layout' || k === 'notch' || k === 'topEdge' || k === 'haptics' || k === 'keyboardSize') layout();
-+  if (k === 'hinge' || k === 'hingePad' || k === 'hingeKb' || k === 'layout' || k === 'notch' || k === 'topEdge' || k === 'haptics' || k === 'keyboardSize' || k === 'padShare') layout();
++  if (k === 'hinge' || k === 'hingePad' || k === 'hingeKb' || k === 'layout' || k === 'notch' || k === 'topEdge' || k === 'haptics' || k === 'keyboardSize' || k === 'padShare' || k === 'interactivePadCover' || k === 'interactivePadZoneHeight') layout();
++  if (k === 'topRowFixed' || k === 'topRowCount' || k === 'topRowTwoRows') {
++    keyboard.setTopRowConfig();
++    placeDisplayButton();
++    if (k === 'topRowTwoRows') layout();
++  }
++  if (k === 'interactivePad' && !v) collapseInteractivePad();
    // Into or out of Remote mode: the Mac switches what it does (sendMode); otherwise just a new shape.
    const modeChange = k === 'layout' && (v === 'remote' || prevLayout === 'remote');
    if (k === 'layout') {
@@ -1512,7 +1813,7 @@ index 82341af..57dd53a 100644
      prevLayout = v;
      renderRemoteKeys();
      layout();
-@@ -908,11 +1076,13 @@ onSetting((k, v) => {
+@@ -908,11 +1165,13 @@ onSetting((k, v) => {
    }
    if (k === 'macSound') { link.send({ t: 'sound', on: macSoundOn(), codec: soundCodec() }); if (!macSoundOn()) speaker.stop(); }
    if (k === 'stats') statsEl.hidden = !v;
@@ -1528,7 +1829,7 @@ index 82341af..57dd53a 100644
      layout(); // the bezel changes with the mode, so measure again before telling the Mac
      lastBox = screen.boxPixels();
      link.send({ t: 'nano', ...nanoRequest(), box: lastBox });
-@@ -1316,10 +1486,17 @@ function showUnlock(note = unlockNote) {
+@@ -1316,10 +1575,17 @@ function showUnlock(note = unlockNote) {
    const n = need;
    if (!n) return;
    const face = n.passkey && canPasskey;
@@ -1550,7 +1851,7 @@ index 82341af..57dd53a 100644
    }
    const buttons = [];
    if (face) buttons.push({ label: 'Unlock with Passkey', primary: true, onClick: faceIdUnlock });
-@@ -1345,15 +1522,20 @@ function showUnlock(note = unlockNote) {
+@@ -1345,15 +1611,20 @@ function showUnlock(note = unlockNote) {
  }
  let pinTimer = 0;
  
@@ -1573,7 +1874,7 @@ index 82341af..57dd53a 100644
        showUnlock(e?.name === 'NotAllowedError' ? '' : `The passkey didn’t work (${e?.name || 'error'}).`);
      });
  }
-@@ -1390,6 +1572,43 @@ function authFailed(m) {
+@@ -1390,6 +1661,44 @@ function authFailed(m) {
    }
  }
  
@@ -1593,7 +1894,7 @@ index 82341af..57dd53a 100644
 +  const again = () => { macUnlocking = false; macUnlockBtn.hidden = !macLock; };
 +  p.then((r) => {
 +    link.send({ t: 'mac-unlock', ...r });
-+    setTimeout(() => { if (macUnlocking) again(); }, 15000); // no answer: the link dropped
++    setTimeout(() => { if (macUnlocking) again(); }, 30000); // no answer: the link dropped
 +  }).catch((e) => {
 +    again();
 +    if (e?.name !== 'NotAllowedError') showBanner(`Face ID didn’t work (${e?.name || 'error'}).`, 'error', 4000);
@@ -1605,11 +1906,12 @@ index 82341af..57dd53a 100644
 +  const text = {
 +    unlocked: 'Mac unlocked',
 +    passkey: 'Face ID didn’t match. Try again.',
-+    off: 'Set it up again on the Mac: Duo Mac › Settings › Devices › Unlock this Mac with Face ID.',
-+    'password-changed': 'The Mac’s password was changed. Set it up again on the Mac: Duo Mac › Settings › Devices.',
++    off: 'Set it up again on the Mac: Duo Mac › Settings › Paired iPhones › Unlock this Mac with Face ID.',
++    'password-changed': 'The Mac’s password was changed. Set it up again on the Mac: Duo Mac › Settings › Paired iPhones.',
 +    'input-permission': 'Allow Accessibility for Duo Mac on the Mac first.',
++    asleep: 'No screen is on at the Mac (lid closed?). Open the lid, or try again in a moment.',
 +    failed: 'The Mac didn’t unlock. Type the password this time.',
-+    paused: 'Paused after three failed tries. Set it up again on the Mac: Duo Mac › Settings › Devices.',
++    paused: 'Paused for 10 minutes after three failed tries. Typing the password unlocks it sooner.',
 +  }[result];
 +  if (text) showBanner(text, result === 'unlocked' ? 'info' : 'error', result === 'unlocked' ? 1500 : 7000);
 +}
@@ -1617,7 +1919,7 @@ index 82341af..57dd53a 100644
  function connectionsOff() {
    showAuth('Connections are off', `Turn on “Allow iPhone connections” in Duo Mac on ${macName()}.`, {
      buttons: [{ label: 'Try again', primary: true, onClick: () => { showAuth('Connecting…'); link.reconnectNow(); } }],
-@@ -1451,6 +1670,11 @@ function onAuthed(m) {
+@@ -1451,6 +1760,11 @@ function onAuthed(m) {
      if (!link.open || !authed) return;
      sendHello();
      const r = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().bottom);
@@ -1629,7 +1931,7 @@ index 82341af..57dd53a 100644
      const sa = safeArea();
      remoteLog('info', [`layout: inner ${innerWidth}×${innerHeight} screen ${window.screen.width}×${window.screen.height} app ${app.clientHeight} ` +
        `vv ${Math.round(visualViewport?.height || 0)} sat ${sa.top} sab ${sa.bottom} ` +
-@@ -1511,6 +1735,7 @@ link = new Link({
+@@ -1511,6 +1825,7 @@ link = new Link({
        return;
      }
      if (state === 'closed') {
@@ -1637,7 +1939,7 @@ index 82341af..57dd53a 100644
        failures++;
        native?.call({ t: 'clip-watch', on: false }).catch(() => {});
        findMacNearby();
-@@ -1556,6 +1781,8 @@ link = new Link({
+@@ -1556,6 +1871,8 @@ link = new Link({
      lastProbe = what;
    },
    onOpen() {
@@ -1646,7 +1948,7 @@ index 82341af..57dd53a 100644
      // A fresh connection: earlier problems (permission, capture stopped) are re-reported by the Mac if still there.
      if (fatal === 'permission' || fatal === 'kicked') fatal = null;
      // The Mac says 'welcome' (with its name) first; authentication starts from there.
-@@ -1580,6 +1807,12 @@ link = new Link({
+@@ -1580,6 +1897,12 @@ link = new Link({
        case 'authed':
          onAuthed(m);
          break;
@@ -1659,7 +1961,17 @@ index 82341af..57dd53a 100644
        case 'pair-wait':
          pairWaiting = true;
          updateAwake();
-@@ -1618,7 +1851,11 @@ link = new Link({
+@@ -1615,10 +1938,21 @@ link = new Link({
+         break;
+       case 'app':
+         setMacApp(m.app);
++        if (settings.followAppDisplay && typeof m.app?.display === 'number' && !cfg?.nano && !isRemote()
++            && cfg?.displays?.length > 1 && m.app.display !== cfg.displayIndex && m.app.display !== pendingDisplay) {
++          clearPendingDisplay();
++          pendingDisplay = m.app.display;
++          displayTimer = setTimeout(clearPendingDisplay, 3000);
++          selectDisplay(m.app.display);
++        }
          break;
        case 'keymap': // the Mac's keyboard language changed
          keyboard.setLayout({ iso: m.keyboard?.iso, labels: m.keyboard?.labels });
@@ -1672,7 +1984,7 @@ index 82341af..57dd53a 100644
          break;
        case 'shot-done':
          showBanner(m.ok ? 'Screenshot on the clipboard' : 'The screenshot didn’t work', m.ok ? 'info' : 'error', 2500);
-@@ -1635,12 +1872,19 @@ link = new Link({
+@@ -1635,12 +1969,19 @@ link = new Link({
          break;
        case 'config':
          cfg = m;
@@ -1692,7 +2004,7 @@ index 82341af..57dd53a 100644
          screen.setDisplay(m.display);
          keyboard.setLayout({ iso: m.keyboard?.iso, labels: m.keyboard?.labels });
          setMacApp(m.app);
-@@ -1864,7 +2108,14 @@ function closeIOSKeyboard() {
+@@ -1864,7 +2205,14 @@ function closeIOSKeyboard() {
    iosInput.blur();
  }
  
@@ -1707,7 +2019,7 @@ index 82341af..57dd53a 100644
    iosBar.hidden = true;
    iosInput.style.pointerEvents = 'none';
    clearTimeout(kbTimer);
-@@ -2028,11 +2279,14 @@ document.addEventListener('visibilitychange', () => {
+@@ -2028,11 +2376,14 @@ document.addEventListener('visibilitychange', () => {
      if (link.open && authed) link.close();
      updateAwake();
    } else {
@@ -1725,7 +2037,7 @@ index 82341af..57dd53a 100644
  });
  window.addEventListener('pagehide', () => link.send({ t: 'rel' }));
 diff --git a/web/js/mic.js b/web/js/mic.js
-index 01a5dd8..f01cfa1 100644
+index 01a5dd8..4d35595 100644
 --- a/web/js/mic.js
 +++ b/web/js/mic.js
 @@ -5,8 +5,8 @@
@@ -1734,20 +2046,20 @@ index 01a5dd8..f01cfa1 100644
  
 -import { settings } from './settings.js';
 -import { sound } from './sound.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
 +import { sound } from './sound.js?portrait=4';
  
  const RATE = 24000;
  const CHUNK = 480; // 20 ms
 diff --git a/web/js/screen.js b/web/js/screen.js
-index 6ecf74b..161408d 100644
+index 6ecf74b..af1940e 100644
 --- a/web/js/screen.js
 +++ b/web/js/screen.js
 @@ -1,6 +1,6 @@
  // The top half: draws the streamed Mac screen, handles local zoom, and (optionally) touch input on it.
 -import { settings } from './settings.js';
 -import { native } from './native.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
 +import { native } from './native.js?portrait=4';
  
  /** Bytes as base64, in chunks: messages to the iPhone app carry strings. */
@@ -2011,26 +2323,34 @@ index 6ecf74b..161408d 100644
        if (t.kind === 'scroll' && !cancelled) this.glide(t.v, now);
        this.mode = this.p.size ? 'tail' : 'none';
 diff --git a/web/js/settings.js b/web/js/settings.js
-index 70fb085..e2f8784 100644
+index 70fb085..2446d95 100644
 --- a/web/js/settings.js
 +++ b/web/js/settings.js
-@@ -5,6 +5,8 @@ export const DEFAULTS = {
+@@ -5,6 +5,12 @@ export const DEFAULTS = {
    tracking: 1,          // pointer speed multiplier
    scrollSpeed: 1,
    naturalScroll: true,  // content follows your fingers
 +  wheelScroll: true,    // hold left 1/3 of trackpad + flick right 2/3 to scroll like a mouse wheel
++  interactivePad: false, // touching trackpad expands it over the keyboard area until all fingers lift
++  interactivePadCover: 0.70, // fraction of keyboard height covered when expanded (0.30–1.00)
++  interactivePadZoneHeight: 0.50, // left-thumb orange/green zone height when expanded: 0 = normal pad height, 1 = full expanded height
++  interactivePadDelay: 1.0, // seconds to wait after all fingers lift before shrinking interactive trackpad back
 +  screenPinchOnly: true, // Two fingers on the picture always zoom locally.
    touchscreen: true,    // tap the screen half to click there (Laptop and Trackpad layouts)
    screenTouch: 'touch', // Screen only: touch (tap where you want to click) | trackpad (the whole screen is one)
    sounds: true,         // key clicks (the keyboard)
-@@ -12,10 +14,19 @@ export const DEFAULTS = {
+@@ -12,10 +18,23 @@ export const DEFAULTS = {
    volume: 0.55,
    haptics: true,
    padButtons: true,     // copy, paste, undo, dictate, return beside the trackpad (when there's room)
 +  displayButton: true, // Cycle physical displays from the toolbar or keyboard.
++  followAppDisplay: true, // Automatically switch to the display of the newly activated app on multi-display Macs.
    toolButtons: 'command,copy,paste,undo,redo,screenshot,ret,dictate,keyboard', // full screen: which buttons show next to ⚙︎ (always there)
 +  showOptionChars: false, // Keep normal labels when Option is held.
    fnStandard: false,    // top row sends F1…F12 instead of the Mac app's keys (appkeys.js)
++  topRowFixed: false,   // lock top row to default keys (always show Switch App) instead of following frontmost app
++  topRowCount: '12',    // total keys in 1-row top bar including ESC & Settings ('10' | '12')
++  topRowTwoRows: false, // split top bar into 2 rows of 8 keys (Row 1: ESC + 6 + Settings, Row 2: 8 keys)
    quality: 'balanced',  // fast | balanced | sharp
    theme: 'spaceblack',  // spaceblack | silver
 +  portraitKeys: 'kana',       // Laptop layout: kana (KB+Pad) | kana-full (KB only) | classic
@@ -2044,7 +2364,7 @@ index 70fb085..e2f8784 100644
    hinge: null,          // screen share of the height (the fold); null = automatic for this phone
    hingePad: null,       // the same for the Trackpad layout, kept separately
 diff --git a/web/js/sheet.js b/web/js/sheet.js
-index 1e7f918..5d176fb 100644
+index 1e7f918..e02fdbc 100644
 --- a/web/js/sheet.js
 +++ b/web/js/sheet.js
 @@ -1,7 +1,7 @@
@@ -2052,7 +2372,7 @@ index 1e7f918..5d176fb 100644
 -import { settings, setSetting } from './settings.js';
 -import { native } from './native.js';
 -import { ICONS } from './appkeys.js';
-+import { settings, setSetting } from './settings.js?portrait=4';
++import { settings, setSetting } from './settings.js?portrait=64';
 +import { native } from './native.js?portrait=4';
 +import { ICONS } from './appkeys.js?portrait=4';
  
@@ -2120,15 +2440,18 @@ index 1e7f918..5d176fb 100644
      .join('')}</div></div>`;
  }
  
-@@ -349,6 +359,7 @@ const FMT = {
+@@ -349,6 +359,10 @@ const FMT = {
    hinge: (v) => `${Math.round(v * 100)}%`,
    hingePad: (v) => `${Math.round(v * 100)}%`,
    hingeKb: (v) => `${Math.round(v * 100)}%`,
 +  padShare: (v) => `${Math.round(v * 100)}%`,
++  interactivePadCover: (v) => `${Math.round(v * 100)}%`,
++  interactivePadZoneHeight: (v) => (+v <= 0.01 ? 'Normal' : +v >= 0.99 ? 'Full' : `${Math.round(v * 100)}%`),
++  interactivePadDelay: (v) => `${(+v).toFixed(1)} s`,
  };
  
  export class Sheet {
-@@ -373,6 +384,20 @@ export class Sheet {
+@@ -373,6 +387,20 @@ export class Sheet {
        const mr = e.target.closest('[data-mac-remove]');
        if (mr) return this.actions.macRemove?.(mr.dataset.macRemove);
        const tb = e.target.closest('[data-tool]');
@@ -2149,7 +2472,7 @@ index 1e7f918..5d176fb 100644
        if (tb) {
          const on = new Set(String(settings.toolButtons).split(',').filter(Boolean));
          if (on.has(tb.dataset.tool)) on.delete(tb.dataset.tool); else on.add(tb.dataset.tool);
-@@ -392,7 +417,7 @@ export class Sheet {
+@@ -392,7 +420,7 @@ export class Sheet {
          const v = b.dataset.val;
          setSetting(key, v === 'true' ? true : v === 'false' ? false : v);
          for (const x of b.parentElement.children) { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }
@@ -2158,25 +2481,25 @@ index 1e7f918..5d176fb 100644
            // Which of the options below apply depends on the layout.
            const p = this.el.querySelector('.panel'), y = p?.scrollTop || 0;
            this.render();
-@@ -406,7 +431,7 @@ export class Sheet {
+@@ -406,7 +434,7 @@ export class Sheet {
        if (!key) return;
        if (t.type === 'checkbox') {
          setSetting(key, t.checked);
 -        if (key === 'sounds' || key === 'padSounds') this.update(this.info); // the volume goes with the clicks
-+        if (key === 'screenPinchOnly' || key === 'sounds' || key === 'padSounds') this.update(this.info); // the volume goes with the clicks
++        if (key === 'screenPinchOnly' || key === 'sounds' || key === 'padSounds' || key === 'interactivePad' || key === 'topRowTwoRows') this.update(this.info); // dependent controls toggle immediately
        }
        else if (t.type === 'range') {
          setSetting(key, +t.value);
-@@ -489,7 +514,7 @@ export class Sheet {
+@@ -489,7 +517,7 @@ export class Sheet {
      <img src="icon-180.png" alt="">
      <div>
        <div class="t">Duo Mac</div>
 -      <div class="d">Fold-inch, 2026 · Duo edition<br>
-+      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.1${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''} · face v0.1${i.connected ? ` (Mac: ${esc(i.faceIdUnlock || 'old')})` : ''}<br>
++      <div class="d">Fold-inch, 2026 · Duo edition · jp-patch v0.1${native?.jpPatch ? ` (iOS: ${esc(native.jpPatch)})` : ''} · face v0.2${i.connected ? ` (Mac: ${esc(i.faceIdUnlock || 'old')})` : ''}<br>
          Brain: ${esc(mac.name || 'your Mac')}${mac.chip ? ` (${esc(mac.chip)}${mac.memory ? `, ${mac.memory} GB` : ''})` : ''}<br>
          ${esc(mac.os || '')}${pt ? ` · Display ${pt}` : ''}${i.layout ? `<br>Keyboard: ${esc(i.layout)}` : ''}
          ${i.test ? '<br><b style="color:#ffb340">Test pattern mode</b>' : ''}</div>
-@@ -501,15 +526,18 @@ export class Sheet {
+@@ -501,15 +529,18 @@ export class Sheet {
    <div class="group"><h3>Layout</h3><div class="box">
      ${cards('layout', 'Layout', [['laptop', 'Laptop', duoArt(0.5)], ['keyboard', 'Keyboard', duoArt(0.64, 'kb')], ['trackpad', 'Trackpad', duoArt(0.5, true)], ['screen', 'Screen only', duoArt(1)], ['remote', 'TV remote', remoteArt]], layoutNote)}
      ${L !== 'screen' && L !== 'remote' ? splitSlider() : ''}
@@ -2198,32 +2521,47 @@ index 1e7f918..5d176fb 100644
      ${L === 'laptop' ? cards('theme', 'Finish', [['spaceblack', 'Space Black', keyboardArt(false)], ['silver', 'Silver', keyboardArt(true)]]) : ''}
      ${settings.seenDuo ? cards('foldCloses', 'When folded', [['true', 'Closed lid', foldArt(true)], ['false', 'Keep using it', foldArt(false)]],
        settings.foldCloses ? 'Shows a closed MacBook and lets the Mac sleep.' : 'Screen only, and the whole screen is a trackpad.') : ''}
-@@ -535,10 +563,12 @@ export class Sheet {
+@@ -528,6 +559,7 @@ export class Sheet {
+       ? cards('topEdge', 'Top edge', [['clear', 'Below the clock', topArt(false)], ['full', 'Edge to edge', topArt(true)]], 'Edge to edge: the clock covers the Mac’s top-right corner')
+       : ''}
+     ${displays}
++    ${!nano && (i.displays || []).length > 1 ? toggle('followAppDisplay', 'Follow active app display', 'Automatically switch to the display containing the newly activated app when switching tasks.') : ''}
+     ${cards('quality', 'Quality', [['fast', 'Fast', qualityArt('🐇', 1.6)], ['balanced', 'Balanced', qualityArt('🐈', 0.6)], ['sharp', 'Sharp', qualityArt('🐌', 0)]],
+       native?.maxFPS >= 120 ? 'Faster and softer, or slower and crisper. At 120 frames a second the picture is a little smaller, except with Sharp.' : 'Faster and softer, or slower and crisper')}
+   </div></div>`}
+@@ -535,10 +567,19 @@ export class Sheet {
    <div class="group"><h3>Trackpad</h3><div class="box">
      ${slider('tracking', 'Tracking speed', 0.4, 3, 0.1, FMT.tracking)}
      ${slider('scrollSpeed', 'Scrolling speed', 0.4, 3, 0.1, FMT.scrollSpeed)}
 +    ${(settings.wheelScroll === undefined && (settings.wheelScroll = true), toggle('wheelScroll', 'Thumb wheel scroll', 'Hold left 1/3 of the trackpad with your left thumb, then flick the right 2/3 to scroll.'))}
++    ${toggle('interactivePad', 'Interactive trackpad', 'Touching the trackpad expands it over the keyboard area to prevent accidental key taps, then shrinks back after all fingers lift.')}
++    ${settings.interactivePad ? slider('interactivePadCover', 'Keyboard coverage', 0.30, 1.00, 0.05, FMT.interactivePadCover, 0.70) : ''}
++    ${settings.interactivePad ? slider('interactivePadZoneHeight', 'Thumb zone height', 0, 1.0, 0.05, FMT.interactivePadZoneHeight, 0.50) : ''}
++    ${settings.interactivePad ? slider('interactivePadDelay', 'Shrink delay', 0.2, 5.0, 0.2, FMT.interactivePadDelay, 1.0) : ''}
      ${cards('naturalScroll', 'Scroll direction', [['true', 'Natural', scrollArt(true)], ['false', 'Inverted', scrollArt(false)]], 'Swipe up on the trackpad and…')}
    </div></div>
  
    ${keys ? `<div class="group"><h3>Keyboard</h3><div class="box">
 +    ${toggle('showOptionChars', 'Show Option characters', 'Show alternate characters on the keys while ⌥ is active.')}
++    ${toggle('topRowFixed', 'Lock top row keys', 'Keep default keys (including Switch App ⌘Tab) regardless of which Mac app is in front.')}
++    ${toggle('topRowTwoRows', 'Two-row top bar', 'Split the top bar into 2 rows of 8 keys (Row 1: ESC + 6 keys + Settings, Row 2: 8 keys).')}
++    ${!settings.topRowTwoRows ? seg('topRowCount', 'Top row key count', [['10', '10 keys'], ['12', '12 keys']], String(Number(settings.topRowCount) === 10 ? 10 : 12)) : ''}
      ${cards('fnStandard', 'Top row', [['false', 'Mac app keys', topRowArt(false)], ['true', 'F1–F12', topRowArt(true)]], 'fn switches to the other one')}
    </div></div>` : ''}
  
 diff --git a/web/js/sound.js b/web/js/sound.js
-index 8e81722..fc8397e 100644
+index 8e81722..0518ff0 100644
 --- a/web/js/sound.js
 +++ b/web/js/sound.js
 @@ -1,5 +1,5 @@
  // Synthesised sounds: soft MacBook-style key thocks (glass has no travel, so a sound helps) and a startup chord.
 -import { settings } from './settings.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
  
  let ctx = null;
  let noise = null;
 diff --git a/web/js/speaker.js b/web/js/speaker.js
-index 9173041..13f7e7b 100644
+index 9173041..2841f00 100644
 --- a/web/js/speaker.js
 +++ b/web/js/speaker.js
 @@ -3,8 +3,8 @@
@@ -2232,13 +2570,13 @@ index 9173041..13f7e7b 100644
  // context as the key clicks, which a tap has already unlocked.
 -import { settings } from './settings.js';
 -import { sound } from './sound.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
 +import { sound } from './sound.js?portrait=4';
  
  // The Mac sends silence too. While it's silent (and while the app isn't in front) the phone's audio
  // pauses, so iOS doesn't show a player that's always "playing"; when it plays, the player says what
 diff --git a/web/js/trackpad.js b/web/js/trackpad.js
-index ac58a60..8da8f69 100644
+index ac58a60..4a80cb1 100644
 --- a/web/js/trackpad.js
 +++ b/web/js/trackpad.js
 @@ -15,7 +15,7 @@
@@ -2246,7 +2584,7 @@ index ac58a60..8da8f69 100644
  //     but a two-finger tap still counts as a right-click;
  //   • extra fingers never take over a pointer move or a drag.
 -import { settings } from './settings.js';
-+import { settings } from './settings.js?portrait=4';
++import { settings } from './settings.js?portrait=64';
  
  const TAP_MS = 260;          // max duration of a tap
  const TWO_TAP_MS = 350;      // max duration of a two-finger tap
@@ -2258,7 +2596,7 @@ index ac58a60..8da8f69 100644
      this.lastTap = { t: 0, x: 0, y: 0, n: 0 };
      this.momentum = 0;
      this.holdTimer = 0;
-@@ -65,6 +66,21 @@ export class Trackpad {
+@@ -65,6 +66,26 @@ export class Trackpad {
      return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
    }
  
@@ -2270,9 +2608,14 @@ index ac58a60..8da8f69 100644
 +  leftAnchorAction(clientX, clientY) {
 +    const r = this.surface.getBoundingClientRect();
 +    if (!r.width || !r.height || clientX >= r.left + r.width / 3) return null;
-+    if (clientX < r.left + r.width / 6) {
-+      if (clientY < r.top + r.height * 0.45 && this.cb.localZoom) return 'zoom';
-+      if (clientY >= r.top + r.height * 0.45 && this.cb.localPan) return 'pan';
++    const deck = this.zone.closest('#deck');
++    const baseH = deck?.classList.contains('pad-expanded') && Number(deck.dataset.padZoneH) > 0
++      ? Math.min(r.height, Number(deck.dataset.padZoneH))
++      : r.height;
++    const baseTop = r.bottom - baseH;
++    if (clientY >= baseTop && clientX < r.left + r.width / 6) {
++      if (clientY < baseTop + baseH * 0.45 && this.cb.localZoom) return 'zoom';
++      if (clientY >= baseTop + baseH * 0.45 && this.cb.localPan) return 'pan';
 +    }
 +    return 'scroll';
 +  }
@@ -2280,7 +2623,15 @@ index ac58a60..8da8f69 100644
    down(e) {
      if (this.cb.enabled && !this.cb.enabled()) return; // the screen as a trackpad, only when chosen
      if (e.target.closest('button, #overlay:not(.hidden)')) return;
-@@ -89,11 +105,41 @@ export class Trackpad {
+@@ -77,6 +98,7 @@ export class Trackpad {
+     this.p.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, lt: now });
+     this.surface.classList.add('touching');
+     this.cb.touched?.();
++    if (this.p.size === 1) this.cb.padActive?.(true);
+ 
+     if (this.p.size === 1) {
+       const quick = now - this.lastTap.t < MULTI_TAP_MS &&
+@@ -89,11 +111,41 @@ export class Trackpad {
        if (!stoppedMomentum) this.holdTimer = setTimeout(() => this.arm(), HOLD_MS);
        return;
      }
@@ -2323,7 +2674,7 @@ index ac58a60..8da8f69 100644
      if (this.mode === 'drag' || this.mode === 'tail' || (this.mode === 'one' && this.g.moved && !together)) return;
      const ids = [...this.p.keys()];
      if (this.mode === 'one' && this.p.size === 2) {
-@@ -102,7 +148,11 @@ export class Trackpad {
+@@ -102,7 +154,11 @@ export class Trackpad {
        this.disarm();
        const c = this.centroid(ids);
        this.two = { ids, c, last: c, d: this.spread(ids), kind: null, moved: false, start: now, v: [] };
@@ -2336,7 +2687,7 @@ index ac58a60..8da8f69 100644
        this.mode = 'three';
        this.three = { ids, c: this.centroid(ids), fired: false };
      }
-@@ -139,6 +189,14 @@ export class Trackpad {
+@@ -139,6 +195,14 @@ export class Trackpad {
        if (!t.ids.includes(e.pointerId)) return;
        const c = this.centroid(t.ids), d = this.spread(t.ids);
        if (!c || !d) return;
@@ -2351,7 +2702,7 @@ index ac58a60..8da8f69 100644
        if (!t.kind) {
          const cm = Math.hypot(c.x - t.c.x, c.y - t.c.y), dd = Math.abs(d - t.d);
          if (cm > 5 || dd > 8) t.moved = true;
-@@ -164,6 +222,28 @@ export class Trackpad {
+@@ -164,6 +228,28 @@ export class Trackpad {
        } else if (t.kind === 'pinch' && t.d0 > 0) {
          this.cb.zoom?.('change', d / t.d0);
        }
@@ -2380,7 +2731,7 @@ index ac58a60..8da8f69 100644
      } else if (this.mode === 'three') {
        const t = this.three, c = this.centroid(t.ids);
        if (!c || t.fired) return;
-@@ -213,6 +293,23 @@ export class Trackpad {
+@@ -213,6 +299,23 @@ export class Trackpad {
        this.lastTap.t = 0;
        this.mode = this.p.size ? 'tail' : 'none';
        if (!this.p.size && t.tap) this.cb.click(1, 1);
@@ -2404,22 +2755,24 @@ index ac58a60..8da8f69 100644
      } else if (this.mode === 'three') {
        this.lastTap.t = 0;
        this.mode = this.p.size ? 'tail' : 'none';
-@@ -225,7 +322,8 @@ export class Trackpad {
+@@ -225,7 +328,9 @@ export class Trackpad {
      if (this.p.size === 0) {
        this.mode = 'none';
        this.two = null;
 -      this.surface.classList.remove('touching');
 +      this.wheel = null;
 +      this.surface.classList.remove('touching', 'wheel-mode', 'wheel-zoom-mode', 'wheel-pan-mode');
++      this.cb.padActive?.(false);
      }
    }
  
-@@ -292,6 +390,7 @@ export class Trackpad {
+@@ -292,6 +397,8 @@ export class Trackpad {
      this.p.clear();
      this.mode = 'none';
      this.two = null;
 -    this.surface.classList.remove('touching');
 +    this.wheel = null;
 +    this.surface.classList.remove('touching', 'wheel-mode', 'wheel-zoom-mode', 'wheel-pan-mode');
++    this.cb.padActive?.(false);
    }
  }

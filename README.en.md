@@ -24,15 +24,22 @@ Duo Mac consists of a **Mac-side helper (which also serves the Web UI)** and an 
 - **Japanese JIS keyboard-specific keys**: Adds `_` (`0x5E`) and `¥ |` (`0x5D`) so they can be typed directly just like on a JIS Mac keyboard.
 - **Ergonomic arrow & dictation mic placement**: Places a 3-key-wide inverted-T arrow cluster (full-height left/right) at bottom-right and moves the dictation mic key to the left of `delete`.
 - **QWERTY stagger margins**.
+- **Top-row customization (configurable in Settings)**:
+  - **Lock top row keys**: Keep the default top row (including Switch App `⌘Tab`) regardless of which Mac app is in front.
+  - **Top row key count (10 / 12 keys)**: Switch between 10 and 12 total keys (always keeping `ESC` and `⚙︎` Settings).
+  - **Two-row top bar**: Split the top bar into 2 rows of 8 keys (Row 1: `ESC` + 6 keys + `⚙︎`, Row 2: 8 keys).
 
-### 2. Trackpad "Left-Thumb 3-Zone" Gestures (Optional in Settings)
-Hold your left thumb on the left 1/3 of the trackpad while flicking the right 2/3 with your right thumb (you can lift and re-flick your right thumb repeatedly while keeping your left thumb down):
-- **Top-left (orange) + right vertical flick**: Zoom the displayed screen in / out.
-- **Bottom-left (green) + right drag**: Pan the zoomed viewport freely in any direction while keeping the Mac pointer fixed in place.
-- **Right half of left 1/3 (blue) + right flick**: Continuous mouse-wheel-style scrolling.
+### 2. Trackpad Enhancements (Left-Thumb 3-Zone, Interactive Pad & Zoom-Scaled Pointer)
+- **Left-thumb 3-zone gestures (optional in Settings)**: Hold your left thumb on the left 1/3 of the trackpad while flicking the right 2/3 with your right thumb (you can lift and re-flick your right thumb repeatedly while keeping your left thumb down):
+  - **Top-left (orange) + right vertical flick**: Zoom the displayed screen in / out.
+  - **Bottom-left (green) + right drag**: Pan the zoomed viewport freely in any direction while keeping the Mac pointer fixed in place.
+  - **Right half of left 1/3 (blue) + right flick**: Continuous mouse-wheel-style scrolling.
+- **Interactive trackpad mode (optional in Settings)**: Touching the trackpad expands it upward over 30%–100% of the keyboard area (default 70%) to prevent accidental key taps, then shrinks back 0.2–5.0 s (default 1.0 s) after all fingers lift (orange/green zone height is also adjustable from `Normal` to `Full`, default 50%).
+- **Zoom-scaled pointer precision**: Keeps normal pointer speed at 1.0× full view and automatically slows pointer movement proportionally when zoomed in.
 
 ### 3. Multi-Monitor Switching & Per-Display Zoom Memory
 - **One-tap multi-monitor switching**: Cycle through multiple displays connected to your Mac with a single tap from the Display button on the keyboard top row or floating toolbar (can be toggled in Settings › Floating buttons).
+- **Follow active app display (optional in Settings)**: Automatically switches Duo Mac to the display containing the newly activated app when switching tasks across monitors.
 - **Per-display zoom & position memory**: Preserves each display's zoom scale and viewport position across display switches and reconnects.
 
 ### 4. Layout, UI & Authentication Improvements
@@ -52,7 +59,7 @@ Hold your left thumb on the left 1/3 of the trackpad while flicking the right 2/
 
 ## How to Apply & Build
 
-> **Note**: Keyboard, trackpad, multi-monitor switching, and UI improvements work with just the Mac `web/` update. To include Face ID lock-screen unlock as well, simply run `./build.sh` in Step 3 and restart Duo Mac on your Mac (no iPhone app rebuild required).
+> **Note**: Keyboard, trackpad, manual multi-monitor switching, and UI improvements work with just the Mac `web/` update. To include active-app display auto-following and Face ID lock-screen unlock as well, simply run `./build.sh` in Step 3 and restart Duo Mac on your Mac (no iPhone app rebuild required).
 > Step 4 (iOS native app rebuild) is recommended if you also want the portrait bottom-edge swipe adjustment (`WebViewController.swift`).
 
 ### 1. Clone upstream and do an initial build first (skip if Duo Mac is already installed)
